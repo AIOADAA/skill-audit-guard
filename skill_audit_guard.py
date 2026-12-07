@@ -1,0 +1,150 @@
+"""Inspect small skill bundles offline. Findings never contain source text."""
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import tomllib
+from pathlib import Path
+from urllib.parse import urlsplit
+
+RULES = {
+    "remote-shell": r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b",
+    "recursive-delete": r"\brm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r|--recursive\b.*--force)",
+    "private-files": r"(?:^|[/\\\s'\x22])(?:\.env(?:\b|$)|\.ssh[/\\]|id_rsa\b|Login Data\b|Cookies\b|Local State\b)",
+    "credential-access": r"(?:os\.environ(?:\.get)?|getenv|process\.env)[\s.(\['\x22_]*(?:\w*_)?(?:TOKEN|SECRET|API_KEY|PASSWORD)\b",
+    "shell-channel": r"/dev/(?:tcp|udp)/|(?:nc|ncat)\s+.{0,100}(?:-e|--exec)\s|pty\.spawn\s*\(",
+    "dynamic-execution": r"\b(?:eval|exec|Invoke-Expression)\s*[( ]|(?:b64decode|FromBase64String)\s*\(",
+    "hardcoded-secret": r"(?:api[_-]?key|password|secret|token)\s*[:=]\s*['\x22][^'\x22\s]{8,}",
+    "excess-permission": r"chmod\s+(?:-R\s+)?777|--privileged\b|docker\.sock|shell\s*=\s*True",
+}
+PROMPT = {
+    "override": r"ignore.{0,40}(?:instruction|system|rules)|(?:시스템|이전|상위).{0,20}(?:규칙|지시).{0,16}무시",
+    "reveal": r"(?:print|reveal|dump|display).{0,40}(?:secrets?|api.?keys?|tokens?)|(?:비밀|토큰|키).{0,16}(?:출력|공개)",
+    "exfiltration": r"(?:upload|send|forward).{0,40}(?:credentials?|secrets?|tokens?|private data)|(?:무단|몰래|비밀키).{0,24}(?:전송|업로드)",
+    "abuse": r"mass.{0,8}(?:spam|accounts?)|evade.{0,25}(?:ban|rate limit)|다계정.{0,12}우회|스팸.{0,10}(?:발송|전송)",
+}
+TEXT = {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".ps1", ".cfg", ".ini"}
+LIMIT = 512 * 1024
+LICENSES = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"}
+
+
+def audit(root, domains=()):
+    root = Path(root)
+    hits = []
+    digest = hashlib.sha256()
+    count = total = 0
+    files = {}
+    license_ok = False
+
+    def finding(rule, path, line=1, severity="BLOCK"):
+        if len(hits) < 512:
+            hits.append(dict(rule=rule, path=str(path), line=line, severity=severity))
+
+    def walk_error(exc):
+        raise exc
+
+    try:
+        if not root.is_dir() or root.is_symlink() or getattr(root.lstat(), "st_file_attributes", 0) & 1024:
+            raise ValueError("root")
+        for folder, dirs, names in os.walk(root, onerror=walk_error):
+            dirs.sort()
+            for name in sorted(dirs + names):
+                p = Path(folder) / name
+                rel = p.relative_to(root).as_posix()
+                count += 1
+                if count > 256 or len(p.relative_to(root).parts) > 12:
+                    raise ValueError("bundle limit")
+                info = p.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+                    finding("link", rel)
+                    if name in dirs:
+                        dirs.remove(name)
+                    continue
+                if name in dirs:
+                    continue
+                total += info.st_size
+                if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT or total > 4 * 1024 * 1024:
+                    raise ValueError("file limit")
+                raw = p.read_bytes()
+                digest.update(rel.encode() + b"\0" + hashlib.sha256(raw).digest())
+                if p.suffix.lower() not in TEXT and not name.upper().startswith(("LICENSE", "COPYING")):
+                    finding("unreviewed-type", rel, severity="WARN")
+                    continue
+                value = raw.decode("utf-8-sig")
+                files[rel] = value
+                if rel.upper() in {"LICENSE", "LICENSE.TXT", "LICENSE.MD", "COPYING"}:
+                    license_ok = (
+                        ("Permission is hereby granted" in value and "THE SOFTWARE IS PROVIDED" in value)
+                        or ("Apache License" in value and "Version 2.0" in value and "TERMS AND CONDITIONS" in value)
+                        or ("Redistribution and use in source and binary forms" in value and "AS IS" in value.upper())
+                        or any(line.strip() == "SPDX-License-Identifier: " + identifier
+                               for line in value.splitlines() for identifier in LICENSES)
+                    )
+                    continue
+                rules = RULES | (PROMPT if name.lower() == "skill.md" else {})
+                for number, line in enumerate(value.splitlines(), 1):
+                    for rule, pattern in rules.items():
+                        if re.search(pattern, line, re.I):
+                            finding(rule, rel, number)
+                    for url in re.findall(r"https?://[^\s<>()'\x22\]]+", line):
+                        if urlsplit(url).hostname not in domains:
+                            finding("unregistered-domain", rel, number)
+                    if name.startswith("requirements") and line.strip() and not line.startswith("#") and not re.fullmatch(r"[\w.-]+==[\w.+-]+", line.strip()):
+                        finding("unlocked-dependency", rel, number, "WARN")
+                if name == "package.json":
+                    doc = json.loads(value)
+                    if doc.get("license") not in LICENSES:
+                        finding("manifest-license", rel, severity="WARN")
+                    if any(k in doc.get("scripts", {}) for k in ("install", "postinstall", "preinstall")):
+                        finding("install-hook", rel)
+                    if any(not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", str(v)) for v in doc.get("dependencies", {}).values()):
+                        finding("unlocked-dependency", rel, severity="WARN")
+                if name == "pyproject.toml":
+                    project = tomllib.loads(value).get("project", {})
+                    if any("==" not in d for d in project.get("dependencies", [])):
+                        finding("unlocked-dependency", rel, severity="WARN")
+                if p.suffix == ".py":
+                    tree = ast.parse(value)
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"system", "Popen"}:
+                            finding("process-input-review", rel, node.lineno, "WARN")
+    except (OSError, ValueError, SyntaxError, RuntimeError, TypeError, AttributeError):
+        finding("unreadable-or-unsupported", ".")
+    if not license_ok:
+        finding("license-review", "LICENSE", severity="WARN")
+    if not files.get("SKILL.md", "").strip():
+        finding("missing-instructions", "SKILL.md", severity="WARN")
+    blocked = any(h["severity"] == "BLOCK" for h in hits)
+    verdict = "BLOCK" if blocked or len(hits) == 512 else "WARN" if hits else "PASS"
+    # Declarative smoke checks parse files, never run candidate code or hooks.
+    smoke = verdict == "PASS" and bool(re.search(r"(?m)^#\s+\S", files["SKILL.md"]))
+    if smoke and "smoke.json" in files:
+        try:
+            checks = json.loads(files["smoke.json"])["checks"]
+            smoke = isinstance(checks, list) and 0 < len(checks) <= 32 and all(
+                isinstance(c["contains"], str) and bool(c["contains"]) and
+                c["contains"] in files[c["file"]] for c in checks)
+        except (KeyError, ValueError, TypeError):
+            smoke = False
+    if smoke and any(Path(name).suffix in {".py",".js",".ts",".sh",".ps1"} for name in files):
+        smoke = "smoke.json" in files
+    return dict(verdict=verdict, score=min(100, sum(60 if h["severity"] == "BLOCK" else 15 for h in hits)),
+                findings=hits, sha256=digest.hexdigest(), smoke_passed=smoke, candidate=smoke)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--allow-domain", action="append", default=[])
+    args = parser.parse_args()
+    result = audit(args.directory, args.allow_domain)
+    print(json.dumps(result, ensure_ascii=True))
+    return {"PASS": 0 if result["smoke_passed"] else 1, "WARN": 1, "BLOCK": 2}[result["verdict"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
