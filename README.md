@@ -19,6 +19,9 @@ Check the installed command with `skill-audit-guard --version`. You can also run
 
 ```sh
 skill-audit-guard ./examples/meeting-summary
+skill-audit-guard ./candidate --format text
+skill-audit-guard ./candidate --format markdown > audit.md
+skill-audit-guard ./candidate --format html > audit.html
 skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > audit.sarif
 ```
 
@@ -28,15 +31,35 @@ skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > au
 | `1` | WARN or an incomplete smoke check |
 | `2` | BLOCK |
 
-JSON is the default and retains `verdict`, `score`, `findings`, `sha256`, `smoke_passed`, and `candidate`. SARIF 2.1.0 maps block findings to `error` and warnings to `warning`. A failed smoke check after a clean static audit produces a `smoke-check` warning in SARIF. SARIF paths are relative to the working directory for bundles under it and file URIs for bundles elsewhere.
+JSON is the default and retains `verdict`, `score`, `findings`, `sha256`, `smoke_passed`, and `candidate`. SARIF 2.1.0 maps block findings to `error` and warnings to `warning`. SARIF paths are relative to the working directory for bundles under it and file URIs for bundles elsewhere.
+
+Use `text` in a terminal, paste the Markdown severity and remediation tables into a pull request comment, or open the single HTML file directly in a browser. The HTML report is self-contained and works offline. A failed smoke check after a clean static audit produces a `smoke-check` warning in the human-readable formats and SARIF. Redirect reports to a location outside the audited directory.
 
 The scanner checks for instruction overrides in English and Korean, private-file and credential access, shell channels, dynamic evaluation, hardcoded credential patterns, excess permissions, unregistered hosts, install hooks, and unlocked dependencies. It parses Python syntax and applies limits of 256 entries, 512 KiB per file, 4 MiB total, and 12 path levels. A passing bundle includes a recognized open-source license and a heading in `SKILL.md`. Source files also require a `smoke.json` manifest with declarative string checks. Review the report and bundle before use. A passing result covers the static checks performed.
+
+See the [OWASP and CWE rule mapping](docs/RULES.md), [security reporting policy](SECURITY.md), and [contribution guide](CONTRIBUTING.md).
+
+## pre-commit
+
+Add this to `.pre-commit-config.yaml` after the release ref is published. Use one entry per bundle and adjust its path and file filter.
+
+```yaml
+repos:
+  - repo: https://github.com/AIOADAA/skill-audit-guard
+    rev: v1.2.0
+    hooks:
+      - id: skill-audit-guard
+        args: [skills/my-skill]
+        files: ^skills/my-skill/
+```
+
+Run `pre-commit install`, then use `pre-commit run skill-audit-guard --all-files` to check the configured bundle immediately. The hook audits the whole directory when its filter matches and both WARN and BLOCK fail the hook. Add `always_run: true` to the hook configuration if you want it to run on every commit, including deletion-only changes.
 
 ## GitHub Actions
 
 The composite action expects a checkout and Python 3.11 or later. It scans `directory` from the checkout root and accepts optional `allow-domains`, one hostname per line. It exposes `sarif-file` and `exit-code` before returning the audit status. The caller can upload the report to GitHub Code Scanning if the repository has Code Scanning access. Results without a source location remain in the SARIF report, and GitHub shows file alerts for results with a source location. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
 
-This example uses the local action in this repository. To call it from another repository after release, replace `uses: ./` with `uses: AIOADAA/skill-audit-guard@v1.1.0` once that ref is published.
+This example uses the local action in this repository. To call it from another repository after release, replace `uses: ./` with `uses: AIOADAA/skill-audit-guard@v1.2.0` once that ref is published.
 
 ```yaml
 name: Audit skill bundle
@@ -72,6 +95,8 @@ python -m benchmarks.run
 ```
 
 The [examples](examples/) include ten passing bundles. The benchmark checks each original and three local variants covering incomplete smoke checks, missing licenses, and unregistered domains. It reports 40 expected-outcome checks and the median and maximum audit time.
+
+The [CI workflow](.github/workflows/ci.yml) runs on push and pull request for Python 3.11–3.13. It runs Ruff, pytest, the 40-case benchmark, pre-commit manifest validation, and SARIF validation against the official schema. It also runs the composite action on instruction and source example bundles.
 
 ## License
 

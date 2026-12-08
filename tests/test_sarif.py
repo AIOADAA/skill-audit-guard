@@ -1,10 +1,12 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from jsonschema import Draft4Validator
 
 from skill_audit_guard import SARIF_SCHEMA, __version__
 
@@ -21,13 +23,19 @@ def bundle(tmp_path):
 
 
 def run_cli(bundle, cwd, *args):
-    return subprocess.run(
+    result = subprocess.run(
         [sys.executable, str(CLI), str(bundle), *args],
         cwd=cwd,
         capture_output=True,
         text=True,
         check=False,
     )
+    schema_path = os.environ.get("SKILL_AUDIT_SARIF_SCHEMA")
+    if schema_path and args == ("--format", "sarif"):
+        schema = json.loads(Path(schema_path).read_text(encoding="utf-8"))
+        Draft4Validator.check_schema(schema)
+        Draft4Validator(schema, format_checker=Draft4Validator.FORMAT_CHECKER).validate(json.loads(result.stdout))
+    return result
 
 
 def test_clean_sarif_and_json_compatibility(bundle):

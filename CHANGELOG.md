@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.0
+
+- Added terminal text, PR-ready Markdown, and self-contained HTML report formats.
+- Preserved default JSON, SARIF 2.1.0, and audit exit codes.
+- Added a shareable pre-commit hook and push/PR CI across Python 3.11–3.13 with benchmark, SARIF schema, and composite action checks.
+- Documented every report rule with OWASP LLM Top 10 and CWE references and added security and contribution guidance.
+
 ## v1.1.0
 
 - Added SARIF 2.1.0 output through `--format sarif` and a `--version` command.

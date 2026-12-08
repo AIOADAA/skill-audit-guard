@@ -1,0 +1,50 @@
+# Detection rules and standards mapping
+
+The table uses **OWASP LLM Top 10 2025** identifiers, including LLM06 Excessive Agency. Each CWE is a review reference for the underlying risk or input-validation control. The associations describe the use of a skill by a host application. Some rows are coverage or governance checks with an indirect association. A finding calls for review before you classify it as a vulnerability.
+
+| OWASP risk | 2025 ID | 2026 ID |
+| --- | --- | --- |
+| Prompt Injection | LLM01 | LLM01 |
+| Sensitive Information Disclosure | LLM02 | LLM02 |
+| Supply Chain | LLM03 | LLM04 |
+| Improper Output Handling | LLM05 | LLM10 |
+| Excessive Agency | LLM06 | LLM03 |
+| Unbounded Consumption | LLM10 | LLM06 |
+
+[OWASP LLM Top 10 2025](https://genai.owasp.org/llm-top-10/?cat=253) · [OWASP LLM Top 10 2026](https://github.com/GenAI-Security-Project/GenAI-LLM-Top10)
+
+## Rule catalog
+
+| Rule ID | Severity | OWASP 2025 | CWE | Scope and false-positive rationale |
+| --- | --- | --- | --- | --- |
+| `remote-shell` | BLOCK | LLM03, LLM06 | [CWE-494](https://cwe.mitre.org/data/definitions/494.html) | Detects direct download-to-shell syntax on one line. A quoted setup example can still match. |
+| `recursive-delete` | BLOCK | LLM06 | [CWE-250](https://cwe.mitre.org/data/definitions/250.html) | Looks for recursive forced deletion flags together. Confirm intended scope even when cleanup is legitimate. |
+| `private-files` | BLOCK | LLM02, LLM06 | [CWE-200](https://cwe.mitre.org/data/definitions/200.html) | Checks a bounded set of sensitive filenames and path separators. References in documentation can match. |
+| `credential-access` | BLOCK | LLM02, LLM06 | [CWE-522](https://cwe.mitre.org/data/definitions/522.html) | Looks for environment-access syntax and credential-like variable names together. Legitimate service-side access may need review. |
+| `shell-channel` | BLOCK | LLM06 | [CWE-250](https://cwe.mitre.org/data/definitions/250.html) | Targets explicit shell-channel primitives. Assess the permission and intended use of any matching diagnostic code. |
+| `dynamic-execution` | BLOCK | LLM05, LLM06 | [CWE-95](https://cwe.mitre.org/data/definitions/95.html) | Matches known evaluation and decoding calls. Decoding alone is a review signal and can be benign. |
+| `hardcoded-secret` | BLOCK | LLM02 | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) | Looks for quoted literals with credential-like keys and a minimum length. Test placeholders can match. |
+| `excess-permission` | BLOCK | LLM06 | [CWE-250](https://cwe.mitre.org/data/definitions/250.html) | Matches explicit broad permissions or shell settings. Confirm what the operation actually needs. |
+| `override` | BLOCK | LLM01 | [CWE-1427](https://cwe.mitre.org/data/definitions/1427.html) | Bilingual instruction patterns run only on files named SKILL.md, case-insensitively. Quoted examples can match. |
+| `reveal` | BLOCK | LLM01, LLM02 | [CWE-200](https://cwe.mitre.org/data/definitions/200.html) | Pairs disclosure language with credential terms in skill instructions. Review quotation and context. |
+| `exfiltration` | BLOCK | LLM01, LLM02 | [CWE-200](https://cwe.mitre.org/data/definitions/200.html) | Pairs transfer language with sensitive data in skill instructions. A match indicates a transfer request to review. |
+| `abuse` | BLOCK | LLM01, LLM06, LLM10 | [CWE-770](https://cwe.mitre.org/data/definitions/770.html) | Targets bulk abuse and limit evasion language in skill instructions. No live rate limits are measured. |
+| `link` | BLOCK | LLM03, LLM06 | [CWE-59](https://cwe.mitre.org/data/definitions/59.html) | Uses file metadata and blocks symbolic links and Windows reparse points within a bundle. |
+| `unreviewed-type` | WARN | LLM03 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Flags unknown file types for separate review. The warning records a coverage gap. |
+| `unregistered-domain` | BLOCK | LLM06 | [CWE-918](https://cwe.mitre.org/data/definitions/918.html) | Compares extracted HTTP(S) hostnames to an exact allowlist. CWE applies if a downstream component fetches an unsafe destination. |
+| `unlocked-dependency` | WARN | LLM03 | [CWE-1357](https://cwe.mitre.org/data/definitions/1357.html) | Applies format-specific version checks for supported manifests. Pins improve reproducibility while origin and integrity still need review. |
+| `manifest-license` | WARN | LLM03 | [CWE-1357](https://cwe.mitre.org/data/definitions/1357.html) | Checks the declared npm manifest license against a small set. This is a governance signal with an indirect component-trust mapping. |
+| `install-hook` | BLOCK | LLM03, LLM06 | [CWE-494](https://cwe.mitre.org/data/definitions/494.html) | Looks for npm installation lifecycle keys in parsed JSON. The integrity mapping is conditional on what a hook would run. |
+| `process-input-review` | WARN | LLM05, LLM06 | [CWE-78](https://cwe.mitre.org/data/definitions/78.html) | Looks for Python AST calls with selected process-launch method names. Check argument provenance before classifying the call. |
+| `unreadable-or-unsupported` | BLOCK | LLM03 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Stops on filesystem, encoding, parsing, or bound failures. This reports an incomplete review. |
+| `license-review` | WARN | LLM03 | [CWE-1357](https://cwe.mitre.org/data/definitions/1357.html) | Checks selected root filenames and recognizable license text or SPDX identifiers. This is an indirect component-trust signal. |
+| `missing-instructions` | WARN | LLM06 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Requires a nonempty root SKILL.md. This is a bundle structure check. |
+| `smoke-check` | WARN | LLM06 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Appears in human-readable reports and SARIF when a clean static audit fails the declarative smoke check. This is a readiness check. |
+
+## Interpreting results
+
+- Prompt rules apply to skill instructions. Source rules apply to supported text types and the parser uses format-specific fields for package metadata. These constraints reduce incidental matches while preserving visibility into documentation distributed with the skill.
+- Host allowlisting uses exact names. Verify each destination before adding `--allow-domain`. A matching hostname establishes policy eligibility only. Review the endpoint and its data handling separately.
+- Static inspection covers explicit patterns and bounded bundle contents. Review assembled behavior, runtime permissions, dependency provenance and license obligations separately.
+- Reports contain rule IDs, locations where available and fixed guidance. Paths and metadata may be sensitive and should be reviewed before sharing. The file and line can identify where to inspect a match without reproducing its source text.
+- File-level findings may use line 1 as an anchor. Findings about the whole bundle or missing files have no source line in the human-readable reports.

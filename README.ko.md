@@ -19,6 +19,9 @@ pipx install .
 
 ```sh
 skill-audit-guard ./examples/meeting-summary
+skill-audit-guard ./candidate --format text
+skill-audit-guard ./candidate --format markdown > audit.md
+skill-audit-guard ./candidate --format html > audit.html
 skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > audit.sarif
 ```
 
@@ -28,15 +31,25 @@ skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > au
 | `1` | WARN 또는 스모크 검사 미통과 |
 | `2` | BLOCK |
 
-기본 JSON 형식은 `verdict`, `score`, `findings`, `sha256`, `smoke_passed`, `candidate` 필드를 제공합니다. SARIF 2.1.0에서 차단 항목은 `error`, 경고는 `warning`으로 기록합니다. 정적 검사에서 PASS가 나왔지만 스모크 검사를 통과하지 못하면 SARIF에 `smoke-check` 경고가 기록됩니다. 현재 작업 디렉터리 아래의 번들은 상대 경로를 사용하며, 그 밖의 번들은 파일 URI를 사용합니다.
+기본 JSON 형식은 `verdict`, `score`, `findings`, `sha256`, `smoke_passed`, `candidate` 필드를 제공합니다. SARIF 2.1.0에서 차단 항목은 `error`, 경고는 `warning`으로 기록합니다. 현재 작업 디렉터리 아래의 번들은 상대 경로를 사용하며, 그 밖의 번들은 파일 URI를 사용합니다.
+
+`text`는 터미널에서 확인하고, Markdown의 심각도·수정 가이드 표는 PR 코멘트에 붙여 넣을 수 있습니다. HTML은 외부 리소스 없이 브라우저에서 파일 하나를 열어 볼 수 있습니다. 정적 검사에서 PASS가 나왔지만 스모크 검사에서 미통과하면 사람이 읽는 형식과 SARIF에 `smoke-check` 경고가 기록됩니다. 보고서는 검사 대상 디렉터리 밖에 저장하세요.
 
 한영 지시 우회, 비공개 파일과 인증 정보 접근, 셸 채널, 동적 평가, 하드코딩된 인증 정보 패턴, 과도한 권한, 미등록 호스트, 설치 훅, 버전 미고정 의존성을 검사합니다. Python 구문도 파싱합니다. 최대 항목 수는 256개, 개별 파일은 512 KiB, 전체 크기는 4 MiB, 경로 깊이는 12단계입니다. 통과하려면 인식 가능한 오픈소스 라이선스와 제목이 있는 `SKILL.md`가 필요합니다. 소스 파일이 있으면 `smoke.json`에 선언형 문자열 검사를 정의해야 합니다. PASS는 도구가 수행한 정적 검사 결과입니다. 실제 사용 전에는 보고서와 번들을 검토하세요.
+
+[OWASP·CWE 규칙 매핑](docs/RULES.md), [보안 신고 정책](SECURITY.md), [기여 안내](CONTRIBUTING.md)를 참고하세요.
+
+## pre-commit
+
+`v1.2.0` 참조가 게시되면 [훅 설정 예제](README.md#pre-commit)를 `.pre-commit-config.yaml`에 추가합니다. 번들마다 훅을 하나씩 선언하고 `args`에는 번들 경로를, `files`에는 실행 조건으로 사용할 경로 필터를 지정합니다.
+
+`pre-commit install`로 등록하고 `pre-commit run skill-audit-guard --all-files`로 바로 검사할 수 있습니다. 필터에 맞는 변경이 있으면 번들 전체를 검사하며 WARN과 BLOCK은 훅을 실패 처리합니다. 삭제만 있는 커밋까지 매번 검사하려면 훅 설정에 `always_run: true`를 추가합니다.
 
 ## GitHub Actions
 
 복합 액션을 호출하기 전에 저장소를 체크아웃하고 Python 3.11 이상을 준비합니다. `directory`는 체크아웃 루트 기준 검사 대상 경로입니다. 선택 입력 `allow-domains`에는 허용할 호스트명을 한 줄에 하나씩 적습니다. 액션은 `sarif-file`과 `exit-code`를 출력한 뒤 감사 종료 코드를 반환합니다. Code Scanning을 사용할 수 있는 저장소에서는 보고서를 업로드할 수 있습니다. 파일 위치가 없는 결과는 SARIF 파일에서 확인할 수 있고, GitHub 파일 경고에는 위치가 있는 결과가 표시됩니다. [GitHub SARIF 지원 범위](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
 
-[워크플로 예제](README.md#github-actions)는 이 저장소의 로컬 액션을 사용합니다. 배포 후 다른 저장소에서 사용하려면 `v1.1.0` 참조가 게시된 뒤 `uses: AIOADAA/skill-audit-guard@v1.1.0`으로 바꿉니다.
+[워크플로 예제](README.md#github-actions)는 이 저장소의 로컬 액션을 사용합니다. 배포 후 다른 저장소에서 사용하려면 `v1.2.0` 참조가 게시된 뒤 `uses: AIOADAA/skill-audit-guard@v1.2.0`으로 바꿉니다.
 
 ## 개발과 벤치마크
 
@@ -48,6 +61,8 @@ python -m benchmarks.run
 ```
 
 [예제](examples/)에는 통과하는 번들 10종이 있습니다. 벤치마크는 각 원본과 스모크 검사 미통과, 라이선스 누락, 미등록 도메인에 해당하는 변형을 검사합니다. 총 40건의 예상 판정 일치 여부와 감사 시간의 중앙값 및 최댓값을 출력합니다.
+
+[CI 워크플로](.github/workflows/ci.yml)는 push와 PR마다 Python 3.11–3.13에서 Ruff, pytest, 40건 벤치마크, pre-commit 명세 검사, 공식 SARIF 스키마 검증을 실행합니다. 지시문 예제와 소스가 포함된 예제로 복합 액션도 검증합니다.
 
 ## 라이선스
 

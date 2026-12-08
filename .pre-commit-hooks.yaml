@@ -1,0 +1,6 @@
+- id: skill-audit-guard
+  name: Audit skill bundle
+  description: Scan a skill directory offline. Set args to the bundle path and files to its repository path.
+  entry: skill-audit-guard --format text
+  language: python
+  pass_filenames: false

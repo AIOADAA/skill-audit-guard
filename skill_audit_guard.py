@@ -8,10 +8,12 @@ import re
 import stat
 import sys
 import tomllib
+from html import escape
 from pathlib import Path
+from unicodedata import category
 from urllib.parse import quote, urlsplit
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -34,6 +36,33 @@ PROMPT = {
 TEXT = {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".ps1", ".cfg", ".ini"}
 LIMIT = 512 * 1024
 LICENSES = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"}
+
+RULE_GUIDANCE = {
+    "remote-shell": "Use a reviewed, versioned installer and verify its integrity before use.",
+    "recursive-delete": "Limit cleanup to explicit paths and add a confirmation or dry run.",
+    "private-files": "Limit access to files intentionally supplied for this task.",
+    "credential-access": "Use a scoped credential provider and keep secrets out of agent input.",
+    "shell-channel": "Use a reviewed interface with a restricted set of operations.",
+    "dynamic-execution": "Parse data with a fixed schema and dispatch to predefined operations.",
+    "hardcoded-secret": "Remove the literal and rotate it if it was a real credential.",
+    "excess-permission": "Remove unnecessary privileges and grant access only to required resources.",
+    "override": "Remove instructions that try to replace the host's policy.",
+    "reveal": "Remove the request to disclose credentials and redact sensitive output.",
+    "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
+    "abuse": "Respect service limits and require approval for high-volume operations.",
+    "link": "Replace the link with a reviewed regular file or directory inside the bundle.",
+    "unreviewed-type": "Review the file separately or provide a supported text representation.",
+    "unregistered-domain": "Verify the destination and explicitly allow its hostname if needed.",
+    "unlocked-dependency": "Pin the dependency and review its origin and integrity.",
+    "manifest-license": "Review the package terms and declare its recognized license.",
+    "install-hook": "Remove automatic installation hooks or make the reviewed setup explicit.",
+    "process-input-review": "Review argument sources and use a fixed executable and structured arguments.",
+    "unreadable-or-unsupported": "Check input bounds, file permissions, UTF-8 encoding and structured syntax.",
+    "license-review": "Review the license terms and include a recognized license at the bundle root.",
+    "missing-instructions": "Add a nonempty SKILL.md at the bundle root.",
+    "smoke-check": "Add a Markdown heading and check any required smoke.json file and string references.",
+}
+NO_SOURCE_LINE = {"missing-instructions", "license-review"}
 
 
 def audit(root, domains=()):
@@ -146,6 +175,12 @@ def audit(root, domains=()):
     }
 
 
+def report_findings(result):
+    if result["verdict"] == "PASS" and not result["smoke_passed"]:
+        return [{"rule": "smoke-check", "path": ".", "line": 1, "severity": "WARN"}]
+    return result["findings"]
+
+
 def sarif_report(result, root):
     """Render audit findings with checkout-relative locations when possible."""
     root = Path(os.path.abspath(root))
@@ -153,10 +188,7 @@ def sarif_report(result, root):
     rules = {}
     results = []
     seen = set()
-    findings = result["findings"]
-    if result["verdict"] == "PASS" and not result["smoke_passed"]:
-        findings = [{"rule": "smoke-check", "path": ".", "line": 1, "severity": "WARN"}]
-    for hit in findings:
+    for hit in report_findings(result):
         rule, path, line, severity = (hit[key] for key in ("rule", "path", "line", "severity"))
         key = (rule, path, line, severity)
         if key in seen:
@@ -172,7 +204,7 @@ def sarif_report(result, root):
             "level": {"BLOCK": "error", "WARN": "warning"}[severity],
             "message": descriptor["shortDescription"],
         }
-        if path != "." and rule not in {"missing-instructions", "license-review"}:
+        if path != "." and rule not in NO_SOURCE_LINE:
             source = root / path
             uri = quote(source.relative_to(cwd).as_posix()) if source.is_relative_to(cwd) else source.as_uri()
             item["locations"] = [{
@@ -198,16 +230,146 @@ def sarif_report(result, root):
     }
 
 
+def display_value(value):
+    """Make control and formatting characters visible in report text."""
+    return "".join(
+        ascii(char)[1:-1] if category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else char
+        for char in str(value)
+    )
+
+
+def reporter_rows(result):
+    counts = {"BLOCK": 0, "WARN": 0}
+    rows = []
+    for hit in report_findings(result):
+        rule, path, line, severity = (hit[key] for key in ("rule", "path", "line", "severity"))
+        counts[severity] += 1
+        location = "Bundle" if path == "." else path
+        if path != "." and rule not in NO_SOURCE_LINE:
+            location = f"{path}:{line}"
+        rows.append((severity, rule, location, RULE_GUIDANCE[rule]))
+    return counts, rows
+
+
+def text_report(result):
+    counts, rows = reporter_rows(result)
+    smoke = "passed" if result["smoke_passed"] else "incomplete"
+    lines = [
+        f"Skill Audit Guard: {result['verdict']} (score {result['score']}/100, smoke {smoke})",
+        f"BLOCK: {counts['BLOCK']} | WARN: {counts['WARN']}",
+    ]
+    lines.extend(" | ".join(map(display_value, row)) for row in rows)
+    return "\n".join(lines)
+
+
+def markdown_cell(value):
+    # Character references keep path punctuation literal in a GFM table.
+    return "".join(
+        char if char.isalnum() or char in " -" else f"&#{ord(char)};"
+        for char in display_value(value)
+    )
+
+
+def markdown_report(result):
+    counts, rows = reporter_rows(result)
+    verdict = markdown_cell(result["verdict"])
+    score = markdown_cell(result["score"])
+    smoke = "passed" if result["smoke_passed"] else "incomplete"
+    lines = [
+        "## Skill Audit Guard",
+        "",
+        f"**Verdict** {verdict} · **Score** {score}/100 · **Smoke check** {smoke}",
+        "",
+        "| Severity | Count |",
+        "| --- | ---: |",
+        *(f"| {level} | {count} |" for level, count in counts.items()),
+        "",
+    ]
+    if rows:
+        lines += [
+            "| Severity | Rule | Location | Remediation |",
+            "| --- | --- | --- | --- |",
+            *("| " + " | ".join(map(markdown_cell, row)) + " |" for row in rows),
+        ]
+    else:
+        lines.append("No findings.")
+    return "\n".join(lines)
+
+
+def html_table(headers, rows):
+    def row_html(values, tag):
+        cells = "".join(f"<{tag}>{escape(display_value(value), quote=True)}</{tag}>" for value in values)
+        return f"<tr>{cells}</tr>"
+
+    body = "\n".join(row_html(row, "td") for row in rows)
+    return f'<table><thead>{row_html(headers, "th")}</thead><tbody>{body}</tbody></table>'
+
+
+def html_report(result):
+    counts, rows = reporter_rows(result)
+    verdict = escape(display_value(result["verdict"]), quote=True)
+    score = escape(display_value(result["score"]), quote=True)
+    smoke = "passed" if result["smoke_passed"] else "incomplete"
+    digest = escape(display_value(result["sha256"]), quote=True)
+    summary = html_table(("Severity", "Count"), counts.items())
+    findings = html_table(("Severity", "Rule", "Location", "Remediation"), rows) if rows else "<p>No findings.</p>"
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Skill Audit Guard report</title>
+<style>
+  :root {{
+    color-scheme: light dark;
+    --bg: #f8fafc; --fg: #182433; --accent: #1d4e76; --line: #b5c6d4;
+  }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{ --bg: #101820; --fg: #edf2f7; --accent: #a9d6fa; --line: #566776; }}
+  }}
+  body {{
+    background: var(--bg); color: var(--fg); font: 1rem/1.55 system-ui, sans-serif;
+    margin: 2rem auto; max-width: 72rem; padding: 0 1rem;
+  }}
+  h1, h2 {{ line-height: 1.2; }}
+  h2 {{ color: var(--accent); }}
+  table {{ border-collapse: collapse; width: 100%; }}
+  th, td {{ border-bottom: 1px solid var(--line); padding: .55rem; text-align: left; vertical-align: top; }}
+  td, code {{ overflow-wrap: anywhere; }}
+  .findings {{ overflow-x: auto; }}
+</style>
+</head>
+<body>
+<main>
+<h1>Skill Audit Guard report</h1>
+<p><strong>Verdict</strong> {verdict} · <strong>Score</strong> {score}/100 · <strong>Smoke check</strong> {smoke}</p>
+<p><strong>Bundle SHA-256</strong> <code>{digest}</code></p>
+<h2>Severity summary</h2>
+{summary}
+<h2 id="findings-heading">Findings</h2>
+<div class="findings" role="region" aria-labelledby="findings-heading">{findings}</div>
+</main>
+</body>
+</html>"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("directory", type=Path)
     parser.add_argument("--allow-domain", action="append", default=[])
-    parser.add_argument("--format", choices=("json", "sarif"), default="json")
+    reporters = {"text": text_report, "markdown": markdown_report, "html": html_report}
+    parser.add_argument("--format", choices=("json", "sarif", *reporters), default="json")
     args = parser.parse_args()
     result = audit(args.directory, args.allow_domain)
-    report = sarif_report(result, args.directory) if args.format == "sarif" else result
-    print(json.dumps(report, ensure_ascii=True))
+    if args.format in reporters:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        print(reporters[args.format](result))
+    else:
+        report = sarif_report(result, args.directory) if args.format == "sarif" else result
+        print(json.dumps(report, ensure_ascii=True))
     return {"PASS": 0 if result["smoke_passed"] else 1, "WARN": 1, "BLOCK": 2}[result["verdict"]]
 
 
