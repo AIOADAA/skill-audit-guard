@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.0
+
+- Added bounded Python AST resolution and intra-scope sensitive data flow analysis.
+- Added MCP configuration and source checks with `--mode auto|skill|mcp`.
+- Preserved the five output formats, exit codes, and original 40-case benchmark. A syntax failure now includes a warning with its location while preserving the legacy BLOCK.
+- Added an 80-case synthetic benchmark and OWASP LLM, OWASP MCP, and CWE mappings.
+
 ## v1.2.0
 
 - Added terminal text, PR-ready Markdown, and self-contained HTML report formats.

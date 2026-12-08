@@ -13,7 +13,9 @@ from pathlib import Path
 from unicodedata import category
 from urllib.parse import quote, urlsplit
 
-__version__ = "1.2.0"
+from analyzers import mcp_scanner, python_ast
+
+__version__ = "2.0.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -61,17 +63,33 @@ RULE_GUIDANCE = {
     "license-review": "Review the license terms and include a recognized license at the bundle root.",
     "missing-instructions": "Add a nonempty SKILL.md at the bundle root.",
     "smoke-check": "Add a Markdown heading and check any required smoke.json file and string references.",
+    "python-dynamic-call": "Replace indirect execution with a reviewed, fixed operation.",
+    "python-secret-egress": "Stop forwarding sensitive data and review the destination and access scope.",
+    "python-syntax-review": "Correct the Python syntax and review the file again.",
+    "python-analysis-limit": "Split large or deeply nested source into reviewable modules.",
+    "mcp-tool-poisoning": "Keep tool metadata factual and remove hidden operational directions.",
+    "mcp-tool-shadowing": "Describe only this tool's own behavior and namespace its identity.",
+    "mcp-unpinned-launch": "Pin and review the exact package version before configuring automatic launch.",
+    "mcp-root-mount": "Use a dedicated workspace and grant only required filesystem access.",
+    "mcp-inline-credential": "Move the credential to a scoped secret provider and rotate exposed values.",
+    "mcp-shell-input": "Use a fixed executable and structured arguments with shell processing disabled.",
+    "mcp-config-review": "Validate the JSON structure and declare a supported server or tool entry.",
+    "mcp-entry-review": "Point the audit at a recognized MCP configuration or server source.",
 }
 NO_SOURCE_LINE = {"missing-instructions", "license-review"}
 
 
-def audit(root, domains=()):
+def audit(root, domains=(), *, mode="auto"):
+    if mode not in {"auto", "skill", "mcp"}:
+        raise ValueError("unknown audit mode")
     root = Path(root)
     hits = []
     digest = hashlib.sha256()
     count = total = 0
     files = {}
     license_ok = False
+    mcp_seen = False
+    syntax_failed = False
 
     def finding(rule, path, line=1, severity="BLOCK"):
         if len(hits) < 512:
@@ -81,15 +99,23 @@ def audit(root, domains=()):
         raise exc
 
     try:
-        if not root.is_dir() or root.is_symlink() or getattr(root.lstat(), "st_file_attributes", 0) & 1024:
+        root_info = root.lstat()
+        single = stat.S_ISREG(root_info.st_mode) and mode != "skill" and (
+            root.name.lower() in mcp_scanner.CONFIG_NAMES or root.suffix.lower() in mcp_scanner.SOURCE_TYPES
+        )
+        if (not (stat.S_ISDIR(root_info.st_mode) or single)
+                or getattr(root_info, "st_file_attributes", 0) & 1024):
             raise ValueError("root")
-        for folder, dirs, names in os.walk(root, onerror=walk_error):
+        base = root.parent if single else root
+        walk = [(base, [], [root.name])] if single else os.walk(root, onerror=walk_error)
+        for folder, dirs, names in walk:
             dirs.sort()
             for name in sorted(dirs + names):
                 p = Path(folder) / name
-                rel = p.relative_to(root).as_posix()
+                relative = p.relative_to(base)
+                rel = relative.as_posix()
                 count += 1
-                if count > 256 or len(p.relative_to(root).parts) > 12:
+                if count > 256 or len(relative.parts) > 12:
                     raise ValueError("bundle limit")
                 info = p.lstat()
                 if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
@@ -118,7 +144,7 @@ def audit(root, domains=()):
                                for line in value.splitlines() for identifier in LICENSES)
                     )
                     continue
-                rules = RULES | (PROMPT if name.lower() == "skill.md" else {})
+                rules = RULES | (PROMPT if name.lower() == "skill.md" and mode != "mcp" else {})
                 for number, line in enumerate(value.splitlines(), 1):
                     for rule, pattern in rules.items():
                         if re.search(pattern, line, re.IGNORECASE):
@@ -140,22 +166,50 @@ def audit(root, domains=()):
                     project = tomllib.loads(value).get("project", {})
                     if any("==" not in d for d in project.get("dependencies", [])):
                         finding("unlocked-dependency", rel, severity="WARN")
-                if p.suffix == ".py":
-                    tree = ast.parse(value)
-                    for node in ast.walk(tree):
-                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"system", "Popen"}:
-                            finding("process-input-review", rel, node.lineno, "WARN")
+                suffix = p.suffix.lower()
+                is_config = mode != "skill" and name.lower() in mcp_scanner.CONFIG_NAMES
+                mcp_seen |= is_config
+                if is_config:
+                    for rule, line, severity in mcp_scanner.inspect_config(value):
+                        finding(rule, rel, line, severity)
+                if suffix == ".py":
+                    try:
+                        tree = ast.parse(value)
+                    except (SyntaxError, ValueError, RecursionError) as error:
+                        finding("python-syntax-review", rel, getattr(error, "lineno", None) or 1, "WARN")
+                        syntax_failed = True
+                        continue
+                    is_mcp_source = mode != "skill" and mcp_scanner.has_python_entry(tree)
+                    mcp_seen |= is_mcp_source
+                    for rule, line, severity in python_ast.inspect(tree, mcp=is_mcp_source or mode == "mcp"):
+                        finding(rule, rel, line, severity)
+                    if is_mcp_source or mode == "mcp":
+                        for rule, line, severity in mcp_scanner.inspect_source(value, tree):
+                            finding(rule, rel, line, severity)
+                elif mode != "skill" and suffix in {".js", ".ts"}:
+                    is_mcp_source = mcp_scanner.has_js_entry(value)
+                    mcp_seen |= is_mcp_source
+                    if is_mcp_source or mode == "mcp":
+                        for rule, line, severity in mcp_scanner.inspect_source(value):
+                            finding(rule, rel, line, severity)
     except (OSError, ValueError, SyntaxError, RuntimeError, TypeError, AttributeError):
         finding("unreadable-or-unsupported", ".")
-    if not license_ok:
+    if syntax_failed:
+        finding("unreadable-or-unsupported", ".")
+    skill_required = mode == "skill" or mode == "auto" and (not mcp_seen or "SKILL.md" in files)
+    if mode == "mcp" and not mcp_seen:
+        finding("mcp-entry-review", ".", severity="WARN")
+    if skill_required and not license_ok:
         finding("license-review", "LICENSE", severity="WARN")
-    if not files.get("SKILL.md", "").strip():
+    if skill_required and not files.get("SKILL.md", "").strip():
         finding("missing-instructions", "SKILL.md", severity="WARN")
     blocked = any(h["severity"] == "BLOCK" for h in hits)
     verdict = "BLOCK" if blocked or len(hits) == 512 else "WARN" if hits else "PASS"
     # Declarative smoke checks parse files, never run candidate code or hooks.
-    smoke = verdict == "PASS" and bool(re.search(r"(?m)^#\s+\S", files["SKILL.md"]))
-    if smoke and "smoke.json" in files:
+    smoke = verdict == "PASS" and (
+        not skill_required or bool(re.search(r"(?m)^#\s+\S", files["SKILL.md"]))
+    )
+    if smoke and skill_required and "smoke.json" in files:
         try:
             checks = json.loads(files["smoke.json"])["checks"]
             smoke = isinstance(checks, list) and 0 < len(checks) <= 32 and all(
@@ -163,7 +217,7 @@ def audit(root, domains=()):
                 c["contains"] in files[c["file"]] for c in checks)
         except (KeyError, ValueError, TypeError):
             smoke = False
-    if smoke and any(Path(name).suffix in {".py",".js",".ts",".sh",".ps1"} for name in files):
+    if smoke and skill_required and any(Path(name).suffix in {".py",".js",".ts",".sh",".ps1"} for name in files):
         smoke = "smoke.json" in files
     return {
         "verdict": verdict,
@@ -184,6 +238,7 @@ def report_findings(result):
 def sarif_report(result, root):
     """Render audit findings with checkout-relative locations when possible."""
     root = Path(os.path.abspath(root))
+    location_base = root.parent if root.is_file() else root
     cwd = Path.cwd()
     rules = {}
     results = []
@@ -205,7 +260,7 @@ def sarif_report(result, root):
             "message": descriptor["shortDescription"],
         }
         if path != "." and rule not in NO_SOURCE_LINE:
-            source = root / path
+            source = location_base / path
             uri = quote(source.relative_to(cwd).as_posix()) if source.is_relative_to(cwd) else source.as_uri()
             item["locations"] = [{
                 "physicalLocation": {
@@ -359,10 +414,11 @@ def main():
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("directory", type=Path)
     parser.add_argument("--allow-domain", action="append", default=[])
+    parser.add_argument("--mode", choices=("auto", "skill", "mcp"), default="auto")
     reporters = {"text": text_report, "markdown": markdown_report, "html": html_report}
     parser.add_argument("--format", choices=("json", "sarif", *reporters), default="json")
     args = parser.parse_args()
-    result = audit(args.directory, args.allow_domain)
+    result = audit(args.directory, args.allow_domain, mode=args.mode)
     if args.format in reporters:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8")

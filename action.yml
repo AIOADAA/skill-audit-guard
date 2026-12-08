@@ -41,7 +41,8 @@ runs:
         report_dir="$(mktemp -d "$RUNNER_TEMP/skill-audit-guard.XXXXXX")"
         report="$report_dir/results.sarif"
         status=0
-        python -I "$SCANNER_PATH/skill_audit_guard.py" --format sarif "${args[@]}" -- "$AUDIT_DIRECTORY" > "$report" || status=$?
+        python -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("skill_audit_guard", run_name="__main__")' \
+          "$SCANNER_PATH" --format sarif "${args[@]}" -- "$AUDIT_DIRECTORY" > "$report" || status=$?
         if [[ ! -s "$report" || "$status" -gt 2 ]]; then
           echo 'The audit did not produce a SARIF report.' >&2
           exit 1

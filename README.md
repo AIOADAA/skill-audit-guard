@@ -23,6 +23,7 @@ skill-audit-guard ./candidate --format text
 skill-audit-guard ./candidate --format markdown > audit.md
 skill-audit-guard ./candidate --format html > audit.html
 skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > audit.sarif
+skill-audit-guard ./server/mcp.json --mode mcp --format markdown
 ```
 
 | Exit code | Meaning |
@@ -39,6 +40,12 @@ The scanner checks for instruction overrides in English and Korean, private-file
 
 See the [OWASP and CWE rule mapping](docs/RULES.md), [security reporting policy](SECURITY.md), and [contribution guide](CONTRIBUTING.md).
 
+## Python AST and MCP
+
+`--mode auto` (default) detects supported MCP artifacts and retains skill checks for bundles with a root `SKILL.md`. `--mode skill` requires the usual skill bundle contract. `--mode mcp` inspects a directory or a single supported MCP config or server file without requiring a skill license or smoke manifest. MCP-only PASS means the static scan found a supported entry with zero findings.
+
+Python inspection resolves bounded literal transformations and aliases and traces sensitive values to recognized network calls within a scope. A Python parser failure adds a line-specific warning, retains the legacy BLOCK, and allows scanning to continue. The MCP pass checks recognized JSON configs and Python, TypeScript, and JavaScript tool metadata for poisoning, shadowing, unsafe launch settings and shell argument handling. These are review signals for the artifacts provided.
+
 ## pre-commit
 
 Add this to `.pre-commit-config.yaml` after the release ref is published. Use one entry per bundle and adjust its path and file filter.
@@ -46,7 +53,7 @@ Add this to `.pre-commit-config.yaml` after the release ref is published. Use on
 ```yaml
 repos:
   - repo: https://github.com/AIOADAA/skill-audit-guard
-    rev: v1.2.0
+    rev: v2.0.0
     hooks:
       - id: skill-audit-guard
         args: [skills/my-skill]
@@ -59,7 +66,7 @@ Run `pre-commit install`, then use `pre-commit run skill-audit-guard --all-files
 
 The composite action expects a checkout and Python 3.11 or later. It scans `directory` from the checkout root and accepts optional `allow-domains`, one hostname per line. It exposes `sarif-file` and `exit-code` before returning the audit status. The caller can upload the report to GitHub Code Scanning if the repository has Code Scanning access. Results without a source location remain in the SARIF report, and GitHub shows file alerts for results with a source location. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
 
-This example uses the local action in this repository. To call it from another repository after release, replace `uses: ./` with `uses: AIOADAA/skill-audit-guard@v1.2.0` once that ref is published.
+This example uses the local action in this repository. To call it from another repository after release, replace `uses: ./` with `uses: AIOADAA/skill-audit-guard@v2.0.0` once that ref is published.
 
 ```yaml
 name: Audit skill bundle
@@ -92,11 +99,14 @@ python -m pip install ".[test]"
 python -m ruff check
 python -m pytest
 python -m benchmarks.run
+python -m benchmarks.adversarial_80
 ```
 
 The [examples](examples/) include ten passing bundles. The benchmark checks each original and three local variants covering incomplete smoke checks, missing licenses, and unregistered domains. It reports 40 expected-outcome checks and the median and maximum audit time.
 
-The [CI workflow](.github/workflows/ci.yml) runs on push and pull request for Python 3.11–3.13. It runs Ruff, pytest, the 40-case benchmark, pre-commit manifest validation, and SARIF validation against the official schema. It also runs the composite action on instruction and source example bundles.
+The 80-case benchmark adds 20 harmless AST resolver simulations with a test-only benign stand-in for an execution call, 10 simulated MCP metadata signals, and 10 benign multi-file MCP controls. It reports Precision, Recall, F1 and median audit time. The metrics treat BLOCK as positive and describe this labeled fixture suite.
+
+The [CI workflow](.github/workflows/ci.yml) runs on push and pull request for Python 3.11–3.13. It runs Ruff, pytest, both benchmarks, pre-commit manifest validation, and SARIF validation against the official schema. It also runs the composite action on instruction and source example bundles.
 
 ## License
 

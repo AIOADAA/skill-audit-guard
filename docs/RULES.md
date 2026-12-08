@@ -41,6 +41,27 @@ The table uses **OWASP LLM Top 10 2025** identifiers, including LLM06 Excessive 
 | `missing-instructions` | WARN | LLM06 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Requires a nonempty root SKILL.md. This is a bundle structure check. |
 | `smoke-check` | WARN | LLM06 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Appears in human-readable reports and SARIF when a clean static audit fails the declarative smoke check. This is a readiness check. |
 
+## Python AST and MCP rules
+
+MCP references use the 2025 project identifiers. Cross-server shadowing language maps directly to metadata integrity and indirectly to shadow-server risk. A description alone gives evidence for review. [OWASP MCP Top 10](https://owasp.org/projects/mcp-top-10)
+
+| Rule ID | Severity | OWASP LLM 2025 | OWASP MCP 2025 | CWE | Scope and false-positive rationale |
+| --- | --- | --- | --- | --- | --- |
+| `python-dynamic-call` | BLOCK | LLM05, LLM06 | MCP05 | [CWE-95](https://cwe.mitre.org/data/definitions/95.html) | Resolves selected aliases and literal transformations before classifying an execution call. Ordinary static subprocess calls are evaluated by existing rules. |
+| `python-secret-egress` | BLOCK | LLM02, LLM06 | MCP01, MCP10 | [CWE-200](https://cwe.mitre.org/data/definitions/200.html) | Requires a recognized sensitive read to reach arguments of a recognized network call. Verify destination and data sensitivity before classifying the flow. |
+| `python-syntax-review` | WARN | LLM03 | MCP04 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Records the parser location. The bundle retains the legacy BLOCK for incomplete parsing and lexical review continues. |
+| `python-analysis-limit` | WARN | LLM10 | MCP08 | [CWE-770](https://cwe.mitre.org/data/definitions/770.html) | Reports review coverage when the depth or node budget is exceeded. |
+| `mcp-tool-poisoning` | BLOCK | LLM01 | MCP03, MCP06 | [CWE-1427](https://cwe.mitre.org/data/definitions/1427.html) | Looks for instruction and concealment patterns in recognized metadata. Quoted policy examples can match. |
+| `mcp-tool-shadowing` | BLOCK | LLM01, LLM06 | MCP03, MCP09 | [CWE-345](https://cwe.mitre.org/data/definitions/345.html) | Looks for claims about overriding or impersonating another tool or server. Confirm actual namespaces and routing separately. |
+| `mcp-unpinned-launch` | BLOCK | LLM03 | MCP04 | [CWE-1357](https://cwe.mitre.org/data/definitions/1357.html) | Looks for automatic confirmation on structured npx launches lacking an exact version. Review the package origin and integrity independently. |
+| `mcp-root-mount` | BLOCK | LLM06 | MCP02 | [CWE-250](https://cwe.mitre.org/data/definitions/250.html) | Checks explicit filesystem-root arguments and mount sources. Review runtime mount scope and access mode. |
+| `mcp-inline-credential` | BLOCK | LLM02 | MCP01 | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) | Looks for credential-like environment or header keys and literal values. Recognizes common indirect environment reference forms. |
+| `mcp-shell-input` | BLOCK | LLM05, LLM06 | MCP05 | [CWE-78](https://cwe.mitre.org/data/definitions/78.html) | Traces Python tool inputs to recognized shell calls and checks common JavaScript/TypeScript interpolation patterns near shell launches. |
+| `mcp-config-review` | WARN | LLM03 | MCP04 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Flags malformed or unsupported MCP JSON structure for review. |
+| `mcp-entry-review` | WARN | LLM03 | MCP08 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Reports explicit MCP scans with no recognized entry point. |
+
+The AST pass examines at most 20,000 nodes and 64 AST levels per file. Constant folding limits values to short literals and approved codecs. It tracks assignments, supported expressions and simple branch joins within a scope. Whole-program data flow, imported code, runtime reflection and execution require separate review. The JavaScript and TypeScript pass uses bounded patterns around recognized server and tool metadata. Server claims, tool permissions and cluster-wide tool identity need runtime or configuration review.
+
 ## Interpreting results
 
 - Prompt rules apply to skill instructions. Source rules apply to supported text types and the parser uses format-specific fields for package metadata. These constraints reduce incidental matches while preserving visibility into documentation distributed with the skill.

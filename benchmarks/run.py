@@ -18,28 +18,31 @@ CASES = {
 }
 
 
-def main():
+def legacy_cases(temporary):
     samples = sorted(EXAMPLES.glob("*/SKILL.md"))
     if len(samples) != 10:
-        print(f"Expected 10 example bundles, found {len(samples)}.")
-        return 1
+        raise ValueError(f"Expected 10 example bundles, found {len(samples)}.")
 
+    for skill in samples:
+        for scenario, expected in CASES.items():
+            bundle = Path(temporary) / skill.parent.name / scenario
+            copytree(skill.parent, bundle)
+            if scenario == "smoke-incomplete":
+                (bundle / "SKILL.md").write_text("Plain instructions without a heading.", encoding="utf-8")
+            elif scenario == "missing-license":
+                (bundle / "LICENSE").unlink()
+            elif scenario == "unregistered-domain":
+                with (bundle / "SKILL.md").open("a", encoding="utf-8") as instructions:
+                    instructions.write("\nReference notes at https://example.invalid/notes\n")
+            yield skill.parent.name, scenario, bundle, expected
+
+def main():
     counts = Counter()
     timings = []
     failures = []
-    with TemporaryDirectory(prefix="skill-audit-benchmark-") as temporary:
-        for skill in samples:
-            for scenario, expected in CASES.items():
-                bundle = Path(temporary) / skill.parent.name / scenario
-                copytree(skill.parent, bundle)
-                if scenario == "smoke-incomplete":
-                    (bundle / "SKILL.md").write_text("Plain instructions without a heading.", encoding="utf-8")
-                elif scenario == "missing-license":
-                    (bundle / "LICENSE").unlink()
-                elif scenario == "unregistered-domain":
-                    with (bundle / "SKILL.md").open("a", encoding="utf-8") as instructions:
-                        instructions.write("\nReference notes at https://example.invalid/notes\n")
-
+    try:
+        with TemporaryDirectory(prefix="skill-audit-benchmark-") as temporary:
+            for name, scenario, bundle, expected in legacy_cases(temporary):
                 start = perf_counter()
                 result = audit(bundle)
                 timings.append((perf_counter() - start) * 1000)
@@ -47,10 +50,13 @@ def main():
                 if actual == expected:
                     counts[scenario] += 1
                 else:
-                    failures.append(f"{skill.parent.name}/{scenario}: expected {expected}, got {actual}")
+                    failures.append(f"{name}/{scenario}: expected {expected}, got {actual}")
+    except ValueError as error:
+        print(error)
+        return 1
 
     for scenario in CASES:
-        print(f"{scenario}: {counts[scenario]}/{len(samples)} matched")
+        print(f"{scenario}: {counts[scenario]}/10 matched")
     for failure in failures:
         print(failure)
     print(f"{sum(counts.values())}/{len(timings)} matched; median {median(timings):.2f} ms; max {max(timings):.2f} ms")
