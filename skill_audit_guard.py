@@ -9,7 +9,11 @@ import stat
 import sys
 import tomllib
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
+
+__version__ = "1.1.0"
+
+SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
 RULES = {
     "remote-shell": r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b",
@@ -42,7 +46,7 @@ def audit(root, domains=()):
 
     def finding(rule, path, line=1, severity="BLOCK"):
         if len(hits) < 512:
-            hits.append(dict(rule=rule, path=str(path), line=line, severity=severity))
+            hits.append({"rule": rule, "path": str(path), "line": line, "severity": severity})
 
     def walk_error(exc):
         raise exc
@@ -88,7 +92,7 @@ def audit(root, domains=()):
                 rules = RULES | (PROMPT if name.lower() == "skill.md" else {})
                 for number, line in enumerate(value.splitlines(), 1):
                     for rule, pattern in rules.items():
-                        if re.search(pattern, line, re.I):
+                        if re.search(pattern, line, re.IGNORECASE):
                             finding(rule, rel, number)
                     for url in re.findall(r"https?://[^\s<>()'\x22\]]+", line):
                         if urlsplit(url).hostname not in domains:
@@ -132,17 +136,78 @@ def audit(root, domains=()):
             smoke = False
     if smoke and any(Path(name).suffix in {".py",".js",".ts",".sh",".ps1"} for name in files):
         smoke = "smoke.json" in files
-    return dict(verdict=verdict, score=min(100, sum(60 if h["severity"] == "BLOCK" else 15 for h in hits)),
-                findings=hits, sha256=digest.hexdigest(), smoke_passed=smoke, candidate=smoke)
+    return {
+        "verdict": verdict,
+        "score": min(100, sum(60 if hit["severity"] == "BLOCK" else 15 for hit in hits)),
+        "findings": hits,
+        "sha256": digest.hexdigest(),
+        "smoke_passed": smoke,
+        "candidate": smoke,
+    }
+
+
+def sarif_report(result, root):
+    """Render audit findings with checkout-relative locations when possible."""
+    root = Path(os.path.abspath(root))
+    cwd = Path.cwd()
+    rules = {}
+    results = []
+    seen = set()
+    findings = result["findings"]
+    if result["verdict"] == "PASS" and not result["smoke_passed"]:
+        findings = [{"rule": "smoke-check", "path": ".", "line": 1, "severity": "WARN"}]
+    for hit in findings:
+        rule, path, line, severity = (hit[key] for key in ("rule", "path", "line", "severity"))
+        key = (rule, path, line, severity)
+        if key in seen:
+            continue
+        seen.add(key)
+        if rule not in rules:
+            message = "Declarative smoke check did not pass." if rule == "smoke-check" else rule.replace("-", " ")
+            rules[rule] = (len(rules), {"id": rule, "shortDescription": {"text": message}})
+        index, descriptor = rules[rule]
+        item = {
+            "ruleId": rule,
+            "ruleIndex": index,
+            "level": {"BLOCK": "error", "WARN": "warning"}[severity],
+            "message": descriptor["shortDescription"],
+        }
+        if path != "." and rule not in {"missing-instructions", "license-review"}:
+            source = root / path
+            uri = quote(source.relative_to(cwd).as_posix()) if source.is_relative_to(cwd) else source.as_uri()
+            item["locations"] = [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": uri},
+                    "region": {"startLine": line},
+                },
+            }]
+        results.append(item)
+    return {
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "skill-audit-guard",
+                "semanticVersion": __version__,
+                "informationUri": "https://github.com/AIOADAA/skill-audit-guard",
+                "rules": [descriptor for _, descriptor in rules.values()],
+            }},
+            "results": results,
+            "properties": {key: value for key, value in result.items() if key != "findings"},
+        }],
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("directory", type=Path)
     parser.add_argument("--allow-domain", action="append", default=[])
+    parser.add_argument("--format", choices=("json", "sarif"), default="json")
     args = parser.parse_args()
     result = audit(args.directory, args.allow_domain)
-    print(json.dumps(result, ensure_ascii=True))
+    report = sarif_report(result, args.directory) if args.format == "sarif" else result
+    print(json.dumps(report, ensure_ascii=True))
     return {"PASS": 0 if result["smoke_passed"] else 1, "WARN": 1, "BLOCK": 2}[result["verdict"]]
 
 

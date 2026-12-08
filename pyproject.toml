@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "skill-audit-guard"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Offline, evidence-based static triage for agent skill bundles"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,3 +32,6 @@ test = ["pytest>=8", "ruff>=0.8"]
 
 [tool.setuptools]
 py-modules = ["skill_audit_guard"]
+
+[tool.setuptools.dynamic]
+version = {attr = "skill_audit_guard.__version__"}

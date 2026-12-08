@@ -1,0 +1,50 @@
+name: Skill Audit Guard
+description: Audit a skill bundle offline and produce a SARIF 2.1.0 report.
+inputs:
+  directory:
+    description: Path to the skill bundle in the checked-out repository.
+    required: true
+  allow-domains:
+    description: Allowed URL hostnames, one per line.
+    required: false
+    default: ''
+outputs:
+  sarif-file:
+    description: Path to the generated SARIF file.
+    value: ${{ steps.audit.outputs.sarif-file }}
+  exit-code:
+    description: Audit exit code (0, 1 or 2).
+    value: ${{ steps.audit.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - name: Audit skill bundle
+      id: audit
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        SCANNER_PATH: ${{ github.action_path }}
+        AUDIT_DIRECTORY: ${{ inputs.directory }}
+        AUDIT_ALLOW_DOMAINS: ${{ inputs.allow-domains }}
+      run: |
+        if [[ -z "$AUDIT_DIRECTORY" ]]; then
+          echo 'The directory input is required.' >&2
+          exit 1
+        fi
+        args=()
+        while IFS= read -r domain; do
+          domain="${domain%$'\r'}"
+          if [[ -n "$domain" ]]; then
+            args+=(--allow-domain="$domain")
+          fi
+        done <<< "$AUDIT_ALLOW_DOMAINS"
+        report_dir="$(mktemp -d "$RUNNER_TEMP/skill-audit-guard.XXXXXX")"
+        report="$report_dir/results.sarif"
+        status=0
+        python -I "$SCANNER_PATH/skill_audit_guard.py" --format sarif "${args[@]}" -- "$AUDIT_DIRECTORY" > "$report" || status=$?
+        if [[ ! -s "$report" || "$status" -gt 2 ]]; then
+          echo 'The audit did not produce a SARIF report.' >&2
+          exit 1
+        fi
+        printf 'sarif-file=%s\nexit-code=%s\n' "$report" "$status" >> "$GITHUB_OUTPUT"
+        exit "$status"

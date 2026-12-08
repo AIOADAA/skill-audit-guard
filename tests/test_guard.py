@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from skill_audit_guard import audit
+
 PACKAGE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PACKAGE))
-from skill_audit_guard import audit  # noqa: E402
 
 
 class AuditTests(unittest.TestCase):
@@ -20,7 +20,11 @@ class AuditTests(unittest.TestCase):
         self.skill.write_text("# Notes\n\nSummarize the supplied document.", encoding="utf8")
 
     def test_good_cli(self):
-        result = subprocess.run([sys.executable,str(PACKAGE/"skill_audit_guard.py"),str(self.root)],capture_output=True)
+        result = subprocess.run(
+            [sys.executable, str(PACKAGE / "skill_audit_guard.py"), str(self.root)],
+            capture_output=True,
+            check=False,
+        )
         self.assertEqual(result.returncode,0)
         self.assertTrue(json.loads(result.stdout)["candidate"])
 
