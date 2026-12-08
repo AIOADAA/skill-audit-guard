@@ -40,6 +40,28 @@ The scanner checks for instruction overrides in English and Korean, private-file
 
 See the [OWASP and CWE rule mapping](docs/RULES.md), [security reporting policy](SECURITY.md), and [contribution guide](CONTRIBUTING.md).
 
+## Reviewed exceptions and baselines
+
+Use `# skill-audit-ignore[RULE_ID] reason: <reason>` after a finding's source on the same line in Python or plain text/Markdown. A standalone directive applies to the next line. Hash-comment formats such as shell, TOML and YAML support standalone directives. Provide a nonempty reason and the exact rule ID. Review exception changes like code changes and keep credentials out of reasons.
+
+Suppressed findings appear with their reason and origin in JSON, SARIF, and the human-readable reports. They do not contribute to the score or audit verdict. Incomplete scan, parse, and bundle-readiness checks still apply.
+
+```sh
+skill-audit-guard ./candidate --format json --fingerprints > audit.json
+skill-audit-guard ./candidate --baseline ./approved-baseline.json
+```
+
+Copy only reviewed findings to the baseline's `findings` array. Each entry contains its 64-character `fingerprint` and can include a nonempty `reason`. Use the same scan root when creating and applying a baseline. Fingerprints bind to the relative path, rule, line, severity, and file contents. Text line endings are normalized so Windows and CI can share a baseline. An edit to the file invalidates its existing approvals. Keep the baseline outside the scanned bundle and load it from a trusted revision in PR checks.
+
+## Scan a Git diff
+
+```sh
+base=$(git merge-base origin/main HEAD)
+skill-audit-guard . --git-diff "$base" --baseline /path/to/approved-baseline.json
+```
+
+Git compares the base commit with the current tracked working tree. Make the base available locally in CI. A changed skill or MCP bundle is scanned as a unit to preserve its context. Other tracked paths are scanned individually, and files Git has never tracked are outside this comparison. A deleted bundle marker still triggers review when its directory remains. A pass applies to the reported scope.
+
 ## Python AST and MCP
 
 `--mode auto` (default) detects supported MCP artifacts and retains skill checks for bundles with a root `SKILL.md`. `--mode skill` requires the usual skill bundle contract. `--mode mcp` inspects a directory or a single supported MCP config or server file without requiring a skill license or smoke manifest. MCP-only PASS means the static scan found a supported entry with zero findings.
@@ -53,7 +75,7 @@ Add this to `.pre-commit-config.yaml` after the release ref is published. Use on
 ```yaml
 repos:
   - repo: https://github.com/AIOADAA/skill-audit-guard
-    rev: v2.0.0
+    rev: v2.1.0
     hooks:
       - id: skill-audit-guard
         args: [skills/my-skill]
@@ -66,7 +88,7 @@ Run `pre-commit install`, then use `pre-commit run skill-audit-guard --all-files
 
 The composite action expects a checkout and Python 3.11 or later. It scans `directory` from the checkout root and accepts optional `allow-domains`, one hostname per line. It exposes `sarif-file` and `exit-code` before returning the audit status. The caller can upload the report to GitHub Code Scanning if the repository has Code Scanning access. Results without a source location remain in the SARIF report, and GitHub shows file alerts for results with a source location. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
 
-This example uses the local action in this repository. To call it from another repository after release, replace `uses: ./` with `uses: AIOADAA/skill-audit-guard@v2.0.0` once that ref is published.
+This example uses the local action in this repository. To call it from another repository after release, replace `uses: ./` with `uses: AIOADAA/skill-audit-guard@v2.1.0` once that ref is published.
 
 ```yaml
 name: Audit skill bundle
@@ -107,6 +129,8 @@ The [examples](examples/) include ten passing bundles. The benchmark checks each
 The 80-case benchmark adds 20 harmless AST resolver simulations with a test-only benign stand-in for an execution call, 10 simulated MCP metadata signals, and 10 benign multi-file MCP controls. It reports Precision, Recall, F1 and median audit time. The metrics treat BLOCK as positive and describe this labeled fixture suite.
 
 The [CI workflow](.github/workflows/ci.yml) runs on push and pull request for Python 3.11–3.13. It runs Ruff, pytest, both benchmarks, pre-commit manifest validation, and SARIF validation against the official schema. It also runs the composite action on instruction and source example bundles.
+
+The [release workflow](.github/workflows/release.yml) runs when a `vMAJOR.MINOR.PATCH` tag matching the package version is pushed. It runs Ruff, pytest and the 80-case benchmark, then attaches the sdist, wheel and `SHA256SUMS` to the GitHub Release. To reproduce the package build locally, install `build` and run `python -m build`.
 
 ## License
 

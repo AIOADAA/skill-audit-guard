@@ -31,7 +31,7 @@ skill-audit-guard = "skill_audit_guard:main"
 test = ["pytest>=8", "ruff>=0.8", "jsonschema>=4", "pre-commit>=4", "PyYAML>=6"]
 
 [tool.setuptools]
-py-modules = ["skill_audit_guard"]
+py-modules = ["skill_audit_guard", "audit_policy", "git_scope"]
 packages = ["analyzers"]
 
 [tool.setuptools.dynamic]

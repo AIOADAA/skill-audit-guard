@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.0
+
+- Added reasoned inline suppressions and reviewed fingerprint baselines with report audit trails.
+- Added `--git-diff` to scan changed tracked paths and complete affected bundles.
+- Added a tag-triggered GitHub Release workflow that validates the code, builds sdist and wheel, and attaches SHA-256 checksums.
+
 ## v2.0.0
 
 - Added bounded Python AST resolution and intra-scope sensitive data flow analysis.

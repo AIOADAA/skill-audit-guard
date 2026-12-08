@@ -14,8 +14,10 @@ from unicodedata import category
 from urllib.parse import quote, urlsplit
 
 from analyzers import mcp_scanner, python_ast
+from audit_policy import apply_policy, load_baseline
+from git_scope import diff_scope
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -79,7 +81,11 @@ RULE_GUIDANCE = {
 NO_SOURCE_LINE = {"missing-instructions", "license-review"}
 
 
-def audit(root, domains=(), *, mode="auto"):
+def audit(root, domains=(), *, mode="auto", baseline=None, fingerprints=False):
+    return audit_files(root, domains, mode, baseline or {}, fingerprints)
+
+
+def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, prefix=None):
     if mode not in {"auto", "skill", "mcp"}:
         raise ValueError("unknown audit mode")
     root = Path(root)
@@ -87,6 +93,7 @@ def audit(root, domains=(), *, mode="auto"):
     digest = hashlib.sha256()
     count = total = 0
     files = {}
+    file_hashes = {}
     license_ok = False
     mcp_seen = False
     syntax_failed = False
@@ -107,7 +114,12 @@ def audit(root, domains=(), *, mode="auto"):
                 or getattr(root_info, "st_file_attributes", 0) & 1024):
             raise ValueError("root")
         base = root.parent if single else root
-        walk = [(base, [], [root.name])] if single else os.walk(root, onerror=walk_error)
+        if selected is not None:
+            walk = ((path.parent, [], [path.name]) for path in selected)
+        elif single:
+            walk = [(base, [], [root.name])]
+        else:
+            walk = os.walk(root, onerror=walk_error)
         for folder, dirs, names in walk:
             dirs.sort()
             for name in sorted(dirs + names):
@@ -129,7 +141,9 @@ def audit(root, domains=(), *, mode="auto"):
                 if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT or total > 4 * 1024 * 1024:
                     raise ValueError("file limit")
                 raw = p.read_bytes()
-                digest.update(rel.encode() + b"\0" + hashlib.sha256(raw).digest())
+                raw_digest = hashlib.sha256(raw).digest()
+                digest.update(rel.encode() + b"\0" + raw_digest)
+                file_hashes[rel] = raw_digest.hex()
                 if p.suffix.lower() not in TEXT and not name.upper().startswith(("LICENSE", "COPYING")):
                     finding("unreviewed-type", rel, severity="WARN")
                     continue
@@ -196,15 +210,19 @@ def audit(root, domains=(), *, mode="auto"):
         finding("unreadable-or-unsupported", ".")
     if syntax_failed:
         finding("unreadable-or-unsupported", ".")
-    skill_required = mode == "skill" or mode == "auto" and (not mcp_seen or "SKILL.md" in files)
-    if mode == "mcp" and not mcp_seen:
+    skill_required = selected is None and (
+        mode == "skill" or mode == "auto" and (not mcp_seen or "SKILL.md" in files)
+    )
+    if selected is None and mode == "mcp" and not mcp_seen:
         finding("mcp-entry-review", ".", severity="WARN")
     if skill_required and not license_ok:
         finding("license-review", "LICENSE", severity="WARN")
     if skill_required and not files.get("SKILL.md", "").strip():
         finding("missing-instructions", "SKILL.md", severity="WARN")
-    blocked = any(h["severity"] == "BLOCK" for h in hits)
-    verdict = "BLOCK" if blocked or len(hits) == 512 else "WARN" if hits else "PASS"
+    capped = len(hits) == 512
+    hits, suppressions = apply_policy(hits, files, file_hashes, baseline, fingerprints, prefix)
+    blocked = capped or any(h["severity"] == "BLOCK" for h in hits)
+    verdict = "BLOCK" if blocked else "WARN" if hits else "PASS"
     # Declarative smoke checks parse files, never run candidate code or hooks.
     smoke = verdict == "PASS" and (
         not skill_required or bool(re.search(r"(?m)^#\s+\S", files["SKILL.md"]))
@@ -219,7 +237,7 @@ def audit(root, domains=(), *, mode="auto"):
             smoke = False
     if smoke and skill_required and any(Path(name).suffix in {".py",".js",".ts",".sh",".ps1"} for name in files):
         smoke = "smoke.json" in files
-    return {
+    result = {
         "verdict": verdict,
         "score": min(100, sum(60 if hit["severity"] == "BLOCK" else 15 for hit in hits)),
         "findings": hits,
@@ -227,6 +245,48 @@ def audit(root, domains=(), *, mode="auto"):
         "smoke_passed": smoke,
         "candidate": smoke,
     }
+    if suppressions:
+        result["suppressions"] = suppressions
+    return result
+
+
+def audit_diff(root, ref, domains, mode, baseline, fingerprints):
+    scope = diff_scope(root, ref, mode)
+    targets = [(bundle, None) for bundle in scope.bundles]
+    if scope.loose:
+        targets.append((scope.root, scope.loose))
+
+    findings, suppressions = [], []
+    verdicts = []
+    digest = hashlib.sha256()
+    score = 0
+    smoke = True
+    for target, selection in targets:
+        prefix = target.relative_to(scope.root)
+        result = audit_files(target, domains, mode, baseline, fingerprints, selected=selection, prefix=prefix)
+        verdicts.append(result["verdict"])
+        score += result["score"]
+        smoke &= result["smoke_passed"]
+        digest.update(prefix.as_posix().encode("utf-8") + b"\0" + bytes.fromhex(result["sha256"]))
+        for reports, key in ((findings, "findings"), (suppressions, "suppressions")):
+            for item in result.get(key, ()):
+                reports.append({**item, "path": (prefix / item["path"]).as_posix()})
+    combined = {
+        "verdict": max(verdicts, key=("PASS", "WARN", "BLOCK").index, default="PASS"),
+        "score": min(100, score),
+        "findings": findings,
+        "sha256": digest.hexdigest(),
+        "smoke_passed": smoke,
+        "candidate": smoke,
+        "git_diff": {
+            "base_commit": scope.commit,
+            "bundles": [path.relative_to(scope.root).as_posix() for path in scope.bundles],
+            "files": [path.relative_to(scope.root).as_posix() for path in scope.loose],
+        },
+    }
+    if suppressions:
+        combined["suppressions"] = suppressions
+    return combined
 
 
 def report_findings(result):
@@ -243,9 +303,10 @@ def sarif_report(result, root):
     rules = {}
     results = []
     seen = set()
-    for hit in report_findings(result):
+    for hit in (*report_findings(result), *result.get("suppressions", ())):
         rule, path, line, severity = (hit[key] for key in ("rule", "path", "line", "severity"))
-        key = (rule, path, line, severity)
+        kind = hit.get("kind")
+        key = (rule, path, line, severity, kind)
         if key in seen:
             continue
         seen.add(key)
@@ -259,6 +320,8 @@ def sarif_report(result, root):
             "level": {"BLOCK": "error", "WARN": "warning"}[severity],
             "message": descriptor["shortDescription"],
         }
+        if "fingerprint" in hit:
+            item["fingerprints"] = {"skillAuditGuard/v1": hit["fingerprint"]}
         if path != "." and rule not in NO_SOURCE_LINE:
             source = location_base / path
             uri = quote(source.relative_to(cwd).as_posix()) if source.is_relative_to(cwd) else source.as_uri()
@@ -268,6 +331,18 @@ def sarif_report(result, root):
                     "region": {"startLine": line},
                 },
             }]
+        if kind:
+            suppression = {
+                "kind": "inSource" if kind == "inline" else "external",
+                "status": "accepted",
+                "justification": display_value(hit["reason"]),
+            }
+            if "directive_line" in hit and "locations" in item:
+                suppression["location"] = {"physicalLocation": {
+                    "artifactLocation": {"uri": uri},
+                    "region": {"startLine": hit["directive_line"]},
+                }}
+            item["suppressions"] = [suppression]
         results.append(item)
     return {
         "$schema": SARIF_SCHEMA,
@@ -280,7 +355,7 @@ def sarif_report(result, root):
                 "rules": [descriptor for _, descriptor in rules.values()],
             }},
             "results": results,
-            "properties": {key: value for key, value in result.items() if key != "findings"},
+            "properties": {key: value for key, value in result.items() if key not in {"findings", "suppressions"}},
         }],
     }
 
@@ -293,16 +368,34 @@ def display_value(value):
     )
 
 
+def report_location(hit):
+    path = hit["path"]
+    if path == ".":
+        return "Bundle"
+    return path if hit["rule"] in NO_SOURCE_LINE else f"{path}:{hit['line']}"
+
+
+def suppression_rows(result):
+    for hit in result.get("suppressions", ()):
+        yield (hit["severity"], hit["rule"], report_location(hit), hit["kind"], hit["reason"])
+
+
+def scope_description(result):
+    if scope := result.get("git_diff"):
+        return (
+            f"Git diff scope: {len(scope['bundles'])} bundle(s), {len(scope['files'])} standalone path(s)"
+            f" against {scope['base_commit'][:12]}."
+        )
+    return ""
+
+
 def reporter_rows(result):
     counts = {"BLOCK": 0, "WARN": 0}
     rows = []
     for hit in report_findings(result):
-        rule, path, line, severity = (hit[key] for key in ("rule", "path", "line", "severity"))
+        severity, rule = hit["severity"], hit["rule"]
         counts[severity] += 1
-        location = "Bundle" if path == "." else path
-        if path != "." and rule not in NO_SOURCE_LINE:
-            location = f"{path}:{line}"
-        rows.append((severity, rule, location, RULE_GUIDANCE[rule]))
+        rows.append((severity, rule, report_location(hit), RULE_GUIDANCE[rule]))
     return counts, rows
 
 
@@ -313,7 +406,12 @@ def text_report(result):
         f"Skill Audit Guard: {result['verdict']} (score {result['score']}/100, smoke {smoke})",
         f"BLOCK: {counts['BLOCK']} | WARN: {counts['WARN']}",
     ]
+    if scope := scope_description(result):
+        lines.append(scope)
     lines.extend(" | ".join(map(display_value, row)) for row in rows)
+    if result.get("suppressions"):
+        lines.append("Suppressed findings:")
+        lines.extend(" | ".join(map(display_value, row)) for row in suppression_rows(result))
     return "\n".join(lines)
 
 
@@ -348,6 +446,17 @@ def markdown_report(result):
         ]
     else:
         lines.append("No findings.")
+    if scope := scope_description(result):
+        lines[3:3] = ["", markdown_cell(scope)]
+    if result.get("suppressions"):
+        lines += [
+            "",
+            "### Suppressed findings",
+            "",
+            "| Severity | Rule | Location | Kind | Reason |",
+            "| --- | --- | --- | --- | --- |",
+            *("| " + " | ".join(map(markdown_cell, row)) + " |" for row in suppression_rows(result)),
+        ]
     return "\n".join(lines)
 
 
@@ -368,6 +477,13 @@ def html_report(result):
     digest = escape(display_value(result["sha256"]), quote=True)
     summary = html_table(("Severity", "Count"), counts.items())
     findings = html_table(("Severity", "Rule", "Location", "Remediation"), rows) if rows else "<p>No findings.</p>"
+    scope = scope_description(result)
+    scope_html = f"<p>{escape(scope, quote=True)}</p>" if scope else ""
+    suppressed_html = ""
+    if result.get("suppressions"):
+        suppressed_html = "<h2>Suppressed findings</h2>" + html_table(
+            ("Severity", "Rule", "Location", "Kind", "Reason"), suppression_rows(result),
+        )
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -400,10 +516,12 @@ def html_report(result):
 <h1>Skill Audit Guard report</h1>
 <p><strong>Verdict</strong> {verdict} · <strong>Score</strong> {score}/100 · <strong>Smoke check</strong> {smoke}</p>
 <p><strong>Bundle SHA-256</strong> <code>{digest}</code></p>
+{scope_html}
 <h2>Severity summary</h2>
 {summary}
 <h2 id="findings-heading">Findings</h2>
 <div class="findings" role="region" aria-labelledby="findings-heading">{findings}</div>
+{suppressed_html}
 </main>
 </body>
 </html>"""
@@ -415,10 +533,23 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--allow-domain", action="append", default=[])
     parser.add_argument("--mode", choices=("auto", "skill", "mcp"), default="auto")
+    parser.add_argument("--baseline", type=Path, help="JSON file of reviewed finding fingerprints")
+    parser.add_argument("--fingerprints", action="store_true", help="add eligible finding fingerprints to JSON and SARIF")
+    parser.add_argument("--git-diff", metavar="BASE_REF", help="scan affected bundles and changed tracked paths")
     reporters = {"text": text_report, "markdown": markdown_report, "html": html_report}
     parser.add_argument("--format", choices=("json", "sarif", *reporters), default="json")
     args = parser.parse_args()
-    result = audit(args.directory, args.allow_domain, mode=args.mode)
+    try:
+        baseline = load_baseline(args.baseline) if args.baseline is not None else {}
+        if args.git_diff is not None:
+            result = audit_diff(args.directory, args.git_diff, args.allow_domain, args.mode, baseline, args.fingerprints)
+        else:
+            result = audit(args.directory, args.allow_domain, mode=args.mode,
+                           baseline=baseline, fingerprints=args.fingerprints)
+    except OSError:
+        parser.error("unable to read the audit baseline or Git paths")
+    except (TypeError, ValueError) as error:
+        parser.error(str(error))
     if args.format in reporters:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8")

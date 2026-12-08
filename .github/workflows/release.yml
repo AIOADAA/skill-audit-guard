@@ -1,0 +1,73 @@
+name: Release
+
+'on':
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="$(python -c 'from skill_audit_guard import __version__; print(__version__)')"
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$RELEASE_TAG" != "v$version" ]]; then
+            echo 'The release tag must match the package version.' >&2
+            exit 1
+          fi
+      - name: Install build and test tools
+        run: python -m pip install '.[test]' build
+      - name: Ruff
+        run: python -m ruff check
+      - name: Fetch the official SARIF schema
+        run: |
+          schema="$RUNNER_TEMP/sarif-schema-2.1.0.json"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json' \
+            --output "$schema"
+          printf 'SKILL_AUDIT_SARIF_SCHEMA=%s\n' "$schema" >> "$GITHUB_ENV"
+      - name: pytest
+        run: python -m pytest
+      - name: Benchmark 80 cases
+        run: python -m benchmarks.adversarial_80
+      - name: Build sdist and wheel
+        run: python -m build
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: sha256sum -- *.tar.gz *.whl > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-distributions
+          path: dist/
+      - name: Verify and publish GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes ./*.tar.gz ./*.whl ./SHA256SUMS
