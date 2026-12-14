@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.4.0
+
+- Added anti-rug-pull cryptographic lockfile pinning (`--write-lock` / `--verify-lock`) emitting `rug-pull-drift` (OWASP LLM03/MCP03, CWE-345, BLOCK) whenever approved skill or MCP files are silently modified, injected, or removed after review.
+- Added GitHub Actions Marketplace branding (`action.yml`), `.github/FUNDING.yml`, and live in-the-wild public GitHub AI/MCP repository empirical audit (`docs/INTHEWILD_PUBLIC_AUDIT_2026.md`).
+
 ## v2.3.0
 
 - Added explicit opt-in `--github OWNER/REPO` mode (`audit_github`) to fetch bounded public GitHub text files using only the Python standard library and run full offline static triage without executing code.

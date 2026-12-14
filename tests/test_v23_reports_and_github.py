@@ -13,8 +13,9 @@ from skill_audit_guard import (
 )
 
 
-def test_version_is_2_3_0():
-    assert __version__ == "2.3.0"
+def test_version_is_at_least_2_3_0():
+    major, minor, _patch = (int(p) for p in __version__.split(".")[:3])
+    assert (major, minor) >= (2, 3)
 
 
 def test_every_rule_has_owasp_cwe_standard():

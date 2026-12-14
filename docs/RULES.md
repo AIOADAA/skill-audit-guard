@@ -61,6 +61,7 @@ MCP references use the 2025 project identifiers. Cross-server shadowing language
 | `mcp-shell-input` | BLOCK | LLM05, LLM06 | MCP05 | [CWE-78](https://cwe.mitre.org/data/definitions/78.html) | Traces Python tool inputs to recognized shell calls and checks common JavaScript/TypeScript interpolation patterns near shell launches. |
 | `mcp-config-review` | WARN | LLM03 | MCP04 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Flags malformed or unsupported MCP JSON structure for review. |
 | `mcp-entry-review` | WARN | LLM03 | MCP08 | [CWE-20](https://cwe.mitre.org/data/definitions/20.html) | Reports explicit MCP scans with no recognized entry point. |
+| `rug-pull-drift` | BLOCK | LLM03 | MCP03 | [CWE-345](https://cwe.mitre.org/data/definitions/345.html) | Flags modified, added, or deleted files compared against an approved SHA-256 lockfile (`--verify-lock`) to block silent post-install tampering. |
 
 The AST pass examines at most 20,000 nodes and 64 AST levels per file. Constant folding limits values to short literals and approved codecs. It tracks assignments, supported expressions and simple branch joins within a scope. Whole-program data flow, imported code, runtime reflection and execution require separate review. The JavaScript and TypeScript pass uses bounded patterns around recognized server and tool metadata. Server claims, tool permissions and cluster-wide tool identity need runtime or configuration review.
 

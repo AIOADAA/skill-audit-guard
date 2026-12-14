@@ -1,5 +1,8 @@
 name: Skill Audit Guard
 description: Audit a skill bundle offline and produce a SARIF 2.1.0 report.
+branding:
+  icon: shield
+  color: green
 inputs:
   directory:
     description: Path to the skill bundle in the checked-out repository.

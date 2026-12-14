@@ -18,7 +18,7 @@ from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -106,6 +106,7 @@ RULE_GUIDANCE = {
     "mcp-shell-input": "Use a fixed executable and structured arguments with shell processing disabled.",
     "mcp-config-review": "Validate the JSON structure and declare a supported server or tool entry.",
     "mcp-entry-review": "Point the audit at a recognized MCP configuration or server source.",
+    "rug-pull-drift": "Bundle contents changed after approval; re-audit the diff before updating the lockfile.",
 }
 NO_SOURCE_LINE = {"missing-instructions", "license-review"}
 
@@ -147,7 +148,68 @@ RULE_STANDARDS = {
     "mcp-shell-input": "OWASP LLM05/MCP05 · CWE-78",
     "mcp-config-review": "OWASP LLM03/MCP04 · CWE-20",
     "mcp-entry-review": "OWASP LLM03/MCP08 · CWE-20",
+    "rug-pull-drift": "OWASP LLM03/MCP03 · CWE-345",
 }
+
+
+def snapshot_bundle_hashes(root):
+    """Collect deterministic per-file SHA-256 hashes for anti-rug-pull pinning."""
+    root = Path(root)
+    info = root.lstat()
+    single = stat.S_ISREG(info.st_mode)
+    base = root.parent if single else root
+    walk = [(base, [], [root.name])] if single else os.walk(root)
+    hashes = {}
+    bundle_digest = hashlib.sha256()
+    count = total = 0
+    for folder, dirs, names in walk:
+        dirs.sort()
+        for name in sorted(dirs + names):
+            p = Path(folder) / name
+            rel = p.relative_to(base).as_posix()
+            count += 1
+            if count > 256 or len(p.relative_to(base).parts) > 12:
+                raise ValueError("bundle limit")
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 1024:
+                if name in dirs:
+                    dirs.remove(name)
+                continue
+            if name in dirs:
+                continue
+            total += st.st_size
+            if not stat.S_ISREG(st.st_mode) or st.st_size > LIMIT or total > 4 * 1024 * 1024:
+                raise ValueError("file limit")
+            raw_digest = hashlib.sha256(p.read_bytes()).digest()
+            bundle_digest.update(rel.encode() + b"\0" + raw_digest)
+            hashes[rel] = raw_digest.hex()
+    return {"schema": "skill-audit-lock/v1", "scanner_version": __version__, "bundle_sha256": bundle_digest.hexdigest(), "files": hashes}
+
+
+def write_lockfile(root, lock_path):
+    """Write a cryptographic SHA-256 lockfile pinning all files in an approved bundle."""
+    lock = snapshot_bundle_hashes(root)
+    Path(lock_path).write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return lock
+
+
+def verify_lockfile(root, lock_path):
+    """Compare current bundle hashes against an approved lockfile to detect post-approval rug-pull drift."""
+    expected = json.loads(Path(lock_path).read_text(encoding="utf-8"))
+    if not isinstance(expected, dict) or not isinstance(expected.get("files"), dict):
+        raise TypeError("invalid lockfile format")
+    current = snapshot_bundle_hashes(root)
+    exp_files = expected["files"]
+    cur_files = current["files"]
+    drifted = sorted(
+        path
+        for path in set(exp_files) | set(cur_files)
+        if exp_files.get(path) != cur_files.get(path)
+    )
+    return [
+        {"rule": "rug-pull-drift", "path": path, "line": 1, "severity": "BLOCK"}
+        for path in drifted
+    ]
 
 
 def audit_github(repo_spec, domains=(), *, mode="auto", baseline=None, fingerprints=False, fetch_json=None, fetch_bytes=None):
@@ -696,6 +758,8 @@ def main():
     parser.add_argument("--allow-domain", action="append", default=[])
     parser.add_argument("--mode", choices=("auto", "skill", "mcp"), default="auto")
     parser.add_argument("--baseline", type=Path, help="JSON file of reviewed finding fingerprints")
+    parser.add_argument("--write-lock", type=Path, help="write SHA-256 anti-rug-pull lockfile after a passing audit")
+    parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
     parser.add_argument("--fingerprints", action="store_true", help="add eligible finding fingerprints to JSON and SARIF")
     parser.add_argument("--git-diff", metavar="BASE_REF", help="scan affected bundles and changed tracked paths")
     reporters = {"text": text_report, "markdown": markdown_report, "html": html_report}
@@ -715,6 +779,18 @@ def main():
         else:
             result = audit(args.directory, args.allow_domain, mode=args.mode,
                            baseline=baseline, fingerprints=args.fingerprints)
+        if args.verify_lock is not None and args.directory is not None:
+            drift = verify_lockfile(args.directory, args.verify_lock)
+            if drift:
+                result["findings"] = [*result["findings"], *drift]
+                result["verdict"] = "BLOCK"
+                result["smoke_passed"] = False
+                result["candidate"] = False
+                result["score"] = min(100, result["score"] + 60 * len(drift))
+        if args.write_lock is not None and args.directory is not None:
+            if result["verdict"] != "PASS":
+                parser.error("refusing to write lockfile for a non-PASS bundle")
+            write_lockfile(args.directory, args.write_lock)
     except OSError:
         parser.error("unable to read the audit baseline, GitHub repository, or Git paths")
     except (TypeError, ValueError) as error:
