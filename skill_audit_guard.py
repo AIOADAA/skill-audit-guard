@@ -18,7 +18,7 @@ from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -445,6 +445,78 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
     return result
 
 
+def audit_monorepo(root, domains=(), *, mode="skill", baseline=None, fingerprints=False):
+    """Discover and audit every SKILL.md subdirectory independently inside a multi-skill monorepo."""
+    root = Path(root)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+        raise ValueError("monorepo root must be a regular directory")
+    bundles = []
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(
+            d for d in dirs
+            if not d.startswith(".")
+            and d not in {"node_modules", "__pycache__", "build", "dist"}
+            and not (Path(folder) / d).is_symlink()
+        )
+        if any(n.lower() == "skill.md" for n in names):
+            bundles.append(Path(folder))
+            dirs.clear()
+            if len(bundles) >= 256:
+                break
+    if not bundles:
+        raise ValueError("no SKILL.md bundles found under monorepo root")
+    bundles.sort()
+
+    findings, suppressions, summary_rows = [], [], []
+    verdicts = []
+    digest = hashlib.sha256()
+    score = 0
+    smoke = True
+    for bundle in bundles:
+        rel_dir = bundle.relative_to(root).as_posix()
+        prefix = None if rel_dir == "." else Path(rel_dir)
+        res = audit_files(bundle, domains, mode, baseline or {}, fingerprints, prefix=prefix)
+        verdicts.append(res["verdict"])
+        score += res["score"]
+        smoke &= res["smoke_passed"]
+        digest.update(rel_dir.encode("utf-8") + b"\0" + bytes.fromhex(res["sha256"]))
+        summary_rows.append({
+            "bundle": rel_dir,
+            "verdict": res["verdict"],
+            "score": res["score"],
+            "findings": len(res["findings"]),
+            "smoke_passed": res["smoke_passed"],
+        })
+        for bucket, key in ((findings, "findings"), (suppressions, "suppressions")):
+            for item in res.get(key, ()):
+                copy = dict(item)
+                if rel_dir != "." and copy["path"] != ".":
+                    copy["path"] = f"{rel_dir}/{copy['path']}"
+                elif rel_dir != ".":
+                    copy["path"] = rel_dir
+                bucket.append(copy)
+    verdict = "BLOCK" if "BLOCK" in verdicts else "WARN" if "WARN" in verdicts else "PASS"
+    out = {
+        "verdict": verdict,
+        "score": min(100, score),
+        "findings": findings,
+        "sha256": digest.hexdigest(),
+        "smoke_passed": verdict == "PASS" and smoke,
+        "candidate": verdict == "PASS" and smoke,
+        "monorepo": {
+            "total_bundles": len(summary_rows),
+            "pass": verdicts.count("PASS"),
+            "warn": verdicts.count("WARN"),
+            "block": verdicts.count("BLOCK"),
+            "bundles": summary_rows,
+        },
+    }
+    if suppressions:
+        out["suppressions"] = suppressions
+    return out
+
+
 def audit_diff(root, ref, domains, mode, baseline, fingerprints):
     scope = diff_scope(root, ref, mode)
     targets = [(bundle, None) for bundle in scope.bundles]
@@ -592,6 +664,11 @@ def scope_description(result):
         )
     if gh := result.get("github_repo"):
         return f"GitHub target: {gh['repo']}@{gh['branch']} ({gh['fetched_files']} text files audited offline)."
+    if mono := result.get("monorepo"):
+        return (
+            f"Monorepo skill scope: {mono['total_bundles']} bundle(s) "
+            f"({mono['pass']} PASS, {mono['warn']} WARN, {mono['block']} BLOCK)."
+        )
     return ""
 
 
@@ -762,18 +839,22 @@ def main():
     parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
     parser.add_argument("--fingerprints", action="store_true", help="add eligible finding fingerprints to JSON and SARIF")
     parser.add_argument("--git-diff", metavar="BASE_REF", help="scan affected bundles and changed tracked paths")
+    parser.add_argument("--recursive-skills", action="store_true", help="discover and audit every SKILL.md bundle in a monorepo")
     reporters = {"text": text_report, "markdown": markdown_report, "html": html_report}
     parser.add_argument("--format", choices=("json", "sarif", *reporters), default="json")
     args = parser.parse_args()
     if args.github is None and args.directory is None:
         parser.error("provide a local directory path or --github OWNER/REPO")
-    if args.github is not None and args.git_diff is not None:
-        parser.error("--github cannot be combined with --git-diff")
+    if args.github is not None and (args.git_diff is not None or args.recursive_skills):
+        parser.error("--github cannot be combined with --git-diff or --recursive-skills")
     try:
         baseline = load_baseline(args.baseline) if args.baseline is not None else {}
         if args.github is not None:
             result = audit_github(args.github, args.allow_domain, mode=args.mode,
                                   baseline=baseline, fingerprints=args.fingerprints)
+        elif args.recursive_skills:
+            result = audit_monorepo(args.directory, args.allow_domain, mode=args.mode,
+                                    baseline=baseline, fingerprints=args.fingerprints)
         elif args.git_diff is not None:
             result = audit_diff(args.directory, args.git_diff, args.allow_domain, args.mode, baseline, args.fingerprints)
         else:

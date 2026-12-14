@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.5.0
+
+- Added `--recursive-skills` (`audit_monorepo`) to automatically discover and independently audit every nested `SKILL.md` bundle inside multi-skill monorepos (e.g., `anthropics/skills`, `vercel-labs/agent-skills`, `doflow-brain/skills/library`) with per-bundle summary metrics and prefixed SARIF/Markdown/HTML locations.
+
 ## v2.4.0
 
 - Added anti-rug-pull cryptographic lockfile pinning (`--write-lock` / `--verify-lock`) emitting `rug-pull-drift` (OWASP LLM03/MCP03, CWE-345, BLOCK) whenever approved skill or MCP files are silently modified, injected, or removed after review.

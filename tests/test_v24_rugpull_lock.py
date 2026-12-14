@@ -18,8 +18,9 @@ def _clean_bundle(tmp_path):
     return bundle
 
 
-def test_version_is_2_4_0():
-    assert __version__ == "2.4.0"
+def test_version_is_at_least_2_4_0():
+    major, minor, _patch = (int(p) for p in __version__.split(".")[:3])
+    assert (major, minor) >= (2, 4)
 
 
 def test_lockfile_passes_unchanged_and_blocks_silent_mutation(tmp_path):
