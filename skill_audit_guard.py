@@ -12,12 +12,13 @@ from html import escape
 from pathlib import Path
 from unicodedata import category
 from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
 
 from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -107,6 +108,97 @@ RULE_GUIDANCE = {
     "mcp-entry-review": "Point the audit at a recognized MCP configuration or server source.",
 }
 NO_SOURCE_LINE = {"missing-instructions", "license-review"}
+
+RULE_STANDARDS = {
+    "remote-shell": "OWASP LLM03/LLM06 · CWE-494",
+    "recursive-delete": "OWASP LLM06 · CWE-250",
+    "private-files": "OWASP LLM02/LLM06 · CWE-200",
+    "credential-access": "OWASP LLM02/LLM06 · CWE-522",
+    "shell-channel": "OWASP LLM06 · CWE-250",
+    "dynamic-execution": "OWASP LLM05/LLM06 · CWE-95",
+    "hardcoded-secret": "OWASP LLM02 · CWE-798",
+    "excess-permission": "OWASP LLM06 · CWE-250",
+    "override": "OWASP LLM01 · CWE-1427",
+    "reveal": "OWASP LLM01/LLM02 · CWE-200",
+    "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
+    "abuse": "OWASP LLM01/LLM06/LLM10 · CWE-770",
+    "unicode-stealth": "OWASP LLM01/LLM03 · CWE-116",
+    "hidden-comment-injection": "OWASP LLM01 · CWE-1427",
+    "link": "OWASP LLM03/LLM06 · CWE-59",
+    "unreviewed-type": "OWASP LLM03 · CWE-20",
+    "unregistered-domain": "OWASP LLM06 · CWE-918",
+    "unlocked-dependency": "OWASP LLM03 · CWE-1357",
+    "manifest-license": "OWASP LLM03 · CWE-1357",
+    "install-hook": "OWASP LLM03/LLM06 · CWE-494",
+    "process-input-review": "OWASP LLM05/LLM06 · CWE-78",
+    "unreadable-or-unsupported": "OWASP LLM03 · CWE-20",
+    "license-review": "OWASP LLM03 · CWE-1357",
+    "missing-instructions": "OWASP LLM06 · CWE-20",
+    "smoke-check": "OWASP LLM06 · CWE-20",
+    "python-dynamic-call": "OWASP LLM05/MCP05 · CWE-95",
+    "python-secret-egress": "OWASP LLM02/MCP01 · CWE-200",
+    "python-syntax-review": "OWASP LLM03/MCP04 · CWE-20",
+    "python-analysis-limit": "OWASP LLM10/MCP08 · CWE-770",
+    "mcp-tool-poisoning": "OWASP LLM01/MCP03 · CWE-1427",
+    "mcp-tool-shadowing": "OWASP LLM01/MCP03 · CWE-345",
+    "mcp-unpinned-launch": "OWASP LLM03/MCP04 · CWE-1357",
+    "mcp-root-mount": "OWASP LLM06/MCP02 · CWE-250",
+    "mcp-inline-credential": "OWASP LLM02/MCP01 · CWE-798",
+    "mcp-shell-input": "OWASP LLM05/MCP05 · CWE-78",
+    "mcp-config-review": "OWASP LLM03/MCP04 · CWE-20",
+    "mcp-entry-review": "OWASP LLM03/MCP08 · CWE-20",
+}
+
+
+def audit_github(repo_spec, domains=(), *, mode="auto", baseline=None, fingerprints=False, fetch_json=None, fetch_bytes=None):
+    """Opt-in remote fetch of bounded public GitHub text files followed by offline static audit."""
+    import tempfile
+
+    cleaned = str(repo_spec or "").strip()
+    match = re.fullmatch(r"(?:https?://github\.com/)?([\w.-]+/[\w.-]+?)(?:\.git|/)?", cleaned)
+    if not match:
+        raise ValueError("GitHub repository must be in owner/repo format")
+    repo = match.group(1)
+
+    def _default_json(url):
+        req = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": f"skill-audit-guard/{__version__}"})
+        with urlopen(req, timeout=12) as resp:
+            return json.loads(resp.read(1_000_000).decode("utf-8", errors="replace"))
+
+    def _default_bytes(url):
+        req = Request(url, headers={"User-Agent": f"skill-audit-guard/{__version__}"})
+        with urlopen(req, timeout=12) as resp:
+            return resp.read(LIMIT + 1)
+
+    get_json = fetch_json or _default_json
+    get_bytes = fetch_bytes or _default_bytes
+    info = get_json(f"https://api.github.com/repos/{repo}")
+    branch = str(info.get("default_branch") or "main")
+    tree = get_json(f"https://api.github.com/repos/{repo}/git/trees/{quote(branch, safe='')}?recursive=1")
+    entries = [
+        item["path"]
+        for item in tree.get("tree", [])
+        if item.get("type") == "blob"
+        and int(item.get("size", 0)) <= LIMIT
+        and (Path(item["path"]).suffix.lower() in TEXT or Path(item["path"]).name.upper().startswith(("LICENSE", "COPYING")))
+    ][:64]
+    if not entries:
+        raise ValueError(f"no supported text files found in {repo}")
+    with tempfile.TemporaryDirectory(prefix="skill-audit-gh-") as tmp:
+        root = Path(tmp)
+        for rel in entries:
+            rel_path = Path(rel)
+            if rel_path.is_absolute() or ".." in rel_path.parts or len(rel_path.parts) > 12:
+                continue
+            raw_url = f"https://raw.githubusercontent.com/{repo}/{quote(branch, safe='')}/{quote(rel, safe='/')}"
+            blob = get_bytes(raw_url)
+            if len(blob) <= LIMIT:
+                dest = root / rel_path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(blob)
+        res = audit(root, domains, mode=mode, baseline=baseline, fingerprints=fingerprints)
+        res["github_repo"] = {"repo": repo, "branch": branch, "fetched_files": len(entries)}
+        return res
 
 
 def audit(root, domains=(), *, mode="auto", baseline=None, fingerprints=False):
@@ -421,12 +513,23 @@ def suppression_rows(result):
         yield (hit["severity"], hit["rule"], report_location(hit), hit["kind"], hit["reason"])
 
 
+def standards_rows(result):
+    seen = []
+    for hit in report_findings(result):
+        rule = hit["rule"]
+        if rule not in seen and rule in RULE_STANDARDS:
+            seen.append(rule)
+    return [(rule, RULE_STANDARDS[rule]) for rule in seen]
+
+
 def scope_description(result):
     if scope := result.get("git_diff"):
         return (
             f"Git diff scope: {len(scope['bundles'])} bundle(s), {len(scope['files'])} standalone path(s)"
             f" against {scope['base_commit'][:12]}."
         )
+    if gh := result.get("github_repo"):
+        return f"GitHub target: {gh['repo']}@{gh['branch']} ({gh['fetched_files']} text files audited offline)."
     return ""
 
 
@@ -479,6 +582,15 @@ def markdown_report(result):
         *(f"| {level} | {count} |" for level, count in counts.items()),
         "",
     ]
+    if std_rows := standards_rows(result):
+        lines += [
+            "### Standards mapping (OWASP LLM 2025 & CWE)",
+            "",
+            "| Rule | Standard |",
+            "| --- | --- |",
+            *("| " + " | ".join(map(markdown_cell, row)) + " |" for row in std_rows),
+            "",
+        ]
     if rows:
         lines += [
             "| Severity | Rule | Location | Remediation |",
@@ -518,6 +630,13 @@ def html_report(result):
     digest = escape(display_value(result["sha256"]), quote=True)
     summary = html_table(("Severity", "Count"), counts.items())
     findings = html_table(("Severity", "Rule", "Location", "Remediation"), rows) if rows else "<p>No findings.</p>"
+    std_rows = standards_rows(result)
+    standards_html = (
+        "<h2>Standards mapping (OWASP LLM 2025 &amp; CWE)</h2>"
+        + html_table(("Rule", "Standard"), std_rows)
+        if std_rows
+        else ""
+    )
     scope = scope_description(result)
     scope_html = f"<p>{escape(scope, quote=True)}</p>" if scope else ""
     suppressed_html = ""
@@ -562,6 +681,7 @@ def html_report(result):
 {summary}
 <h2 id="findings-heading">Findings</h2>
 <div class="findings" role="region" aria-labelledby="findings-heading">{findings}</div>
+{standards_html}
 {suppressed_html}
 </main>
 </body>
@@ -571,7 +691,8 @@ def html_report(result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directory", nargs="?", type=Path, help="local skill bundle or MCP path")
+    parser.add_argument("--github", metavar="OWNER/REPO", help="opt-in: fetch public GitHub text files and audit offline")
     parser.add_argument("--allow-domain", action="append", default=[])
     parser.add_argument("--mode", choices=("auto", "skill", "mcp"), default="auto")
     parser.add_argument("--baseline", type=Path, help="JSON file of reviewed finding fingerprints")
@@ -580,15 +701,22 @@ def main():
     reporters = {"text": text_report, "markdown": markdown_report, "html": html_report}
     parser.add_argument("--format", choices=("json", "sarif", *reporters), default="json")
     args = parser.parse_args()
+    if args.github is None and args.directory is None:
+        parser.error("provide a local directory path or --github OWNER/REPO")
+    if args.github is not None and args.git_diff is not None:
+        parser.error("--github cannot be combined with --git-diff")
     try:
         baseline = load_baseline(args.baseline) if args.baseline is not None else {}
-        if args.git_diff is not None:
+        if args.github is not None:
+            result = audit_github(args.github, args.allow_domain, mode=args.mode,
+                                  baseline=baseline, fingerprints=args.fingerprints)
+        elif args.git_diff is not None:
             result = audit_diff(args.directory, args.git_diff, args.allow_domain, args.mode, baseline, args.fingerprints)
         else:
             result = audit(args.directory, args.allow_domain, mode=args.mode,
                            baseline=baseline, fingerprints=args.fingerprints)
     except OSError:
-        parser.error("unable to read the audit baseline or Git paths")
+        parser.error("unable to read the audit baseline, GitHub repository, or Git paths")
     except (TypeError, ValueError) as error:
         parser.error(str(error))
     if args.format in reporters:
@@ -596,7 +724,7 @@ def main():
             sys.stdout.reconfigure(encoding="utf-8")
         print(reporters[args.format](result))
     else:
-        report = sarif_report(result, args.directory) if args.format == "sarif" else result
+        report = sarif_report(result, args.directory or Path(".")) if args.format == "sarif" else result
         print(json.dumps(report, ensure_ascii=True))
     return {"PASS": 0 if result["smoke_passed"] else 1, "WARN": 1, "BLOCK": 2}[result["verdict"]]
 

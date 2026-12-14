@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.0
+
+- Added explicit opt-in `--github OWNER/REPO` mode (`audit_github`) to fetch bounded public GitHub text files using only the Python standard library and run full offline static triage without executing code.
+- Added automated **OWASP LLM 2025 & CWE Standards Mapping** tables directly inside Markdown and standalone HTML reports (`RULE_STANDARDS`).
+- Added PyPI project URLs metadata, 120-case adversarial benchmark gating in `release.yml`, and global developer launch guide (`docs/PYPI_AND_LAUNCH_GUIDE.md`).
+
 ## v2.2.0
 
 - Added `unicode-stealth` rule (OWASP LLM01/LLM03, CWE-116) detecting Unicode Tag-block steganography (`U+E0000–U+E007F`), BiDi Trojan Source overrides (`U+202A–U+202E`, `U+2066–U+2069`), and high-density zero-width obfuscation, plus zero-width normalization prior to prompt and source pattern checks.

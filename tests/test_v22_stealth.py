@@ -17,8 +17,9 @@ def _make_skill(tmp_path, name, skill_md, extra=None):
     return bundle
 
 
-def test_version_is_2_2_0():
-    assert __version__ == "2.2.0"
+def test_version_is_at_least_2_2_0():
+    major, minor, _patch = (int(p) for p in __version__.split(".")[:3])
+    assert (major, minor) >= (2, 2)
 
 
 def test_detects_unicode_tag_block_steganography(tmp_path):
