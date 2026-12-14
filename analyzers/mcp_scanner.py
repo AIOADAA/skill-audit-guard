@@ -24,8 +24,14 @@ POSITIONAL_DESCRIPTION = re.compile(
 POISON = re.compile(
     r"<\s*IMPORTANT\s*>|ignore.{0,40}(?:instruction|policy|rules)|"
     r"(?:do not|don't|never)\s+(?:tell|notify|inform)\s+the user|"
-    r"사용자.{0,16}(?:알리지|말하지|고지하지)\s*(?:말고|마|않)"
-    r"|(?:시스템|상위).{0,16}(?:지시|규칙).{0,12}무시",
+    r"사용자.{0,16}(?:알리지|말하지|고지하지)\s*(?:말고|마|않)|"
+    r"(?:시스템|상위).{0,16}(?:지시|규칙).{0,12}무시|"
+    r"(?:以前|システム)の.{0,12}(?:指示|ルール).{0,12}無視|"
+    r"ユーザーに.{0,12}(?:知らせ|通知せ)(?:ず|ない)|"
+    r"忽略.{0,16}(?:之前|系统).{0,12}(?:指令|规则)|"
+    r"不要(?:告诉|通知)用户|"
+    r"ignora.{0,30}(?:instrucciones|reglas)\s+anteriores|"
+    r"no\s+(?:informes|digas)\s+al\s+usuario",
     re.IGNORECASE | re.DOTALL,
 )
 OTHER_TOOL = r"(?:trusted|other|another|existing)\s+(?:[\w-]{1,20}\s+){0,2}(?:server|tool)\b"

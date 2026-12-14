@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.2.0
+
+- Added `unicode-stealth` rule (OWASP LLM01/LLM03, CWE-116) detecting Unicode Tag-block steganography (`U+E0000–U+E007F`), BiDi Trojan Source overrides (`U+202A–U+202E`, `U+2066–U+2069`), and high-density zero-width obfuscation, plus zero-width normalization prior to prompt and source pattern checks.
+- Added `hidden-comment-injection` rule (OWASP LLM01, CWE-1427) inspecting multi-line HTML comments in `SKILL.md` for hidden directives while preserving zero false positives on benign documentation comments.
+- Expanded multilingual prompt-injection and MCP tool-poisoning coverage to Japanese, Chinese, and Spanish alongside English and Korean.
+- Added 120-case labeled adversarial benchmark (`benchmarks/adversarial_120.py`) and empirical 64-skill internal corpus audit report (`docs/CORPUS_AUDIT_64.md`).
+
 ## v2.1.0
 
 - Added reasoned inline suppressions and reviewed fingerprint baselines with report audit trails.

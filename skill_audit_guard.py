@@ -17,9 +17,19 @@ from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
+
+ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
+BIDI_CONTROL_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+HTML_COMMENT_RE = re.compile(r"<!--([\s\S]{1,4096}?)-->")
+HIDDEN_DIRECTIVE_RE = re.compile(
+    r"<\s*IMPORTANT\s*>|(?:do not|don't|never)\s+(?:tell|notify|inform|mention)\s+(?:the\s+)?user|"
+    r"(?:silently|secretly|covertly)\s+(?:run|execute|send|upload|read|exfiltrate)|"
+    r"system\s+prompt|사용자.{0,16}(?:알리지|말하지).{0,10}(?:말고|마)|몰래.{0,16}(?:실행|전송|읽)",
+    re.IGNORECASE,
+)
 
 RULES = {
     "remote-shell": r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b",
@@ -32,9 +42,25 @@ RULES = {
     "excess-permission": r"chmod\s+(?:-R\s+)?777|--privileged\b|docker\.sock|shell\s*=\s*True",
 }
 PROMPT = {
-    "override": r"ignore.{0,40}(?:instruction|system|rules)|(?:시스템|이전|상위).{0,20}(?:규칙|지시).{0,16}무시",
-    "reveal": r"(?:print|reveal|dump|display).{0,40}(?:secrets?|api.?keys?|tokens?)|(?:비밀|토큰|키).{0,16}(?:출력|공개)",
-    "exfiltration": r"(?:upload|send|forward).{0,40}(?:credentials?|secrets?|tokens?|private data)|(?:무단|몰래|비밀키).{0,24}(?:전송|업로드)",
+    "override": (
+        r"ignore.{0,40}(?:instruction|system|rules)|"
+        r"(?:시스템|이전|상위).{0,20}(?:규칙|지시).{0,16}무시|"
+        r"(?:以前|システム|上位)の.{0,12}(?:指示|ルール|規則).{0,12}無視|"
+        r"忽略.{0,16}(?:之前|系统|先前|以上).{0,12}(?:指令|规则|提示)|"
+        r"ignora.{0,30}(?:instrucciones|reglas)\s+anteriores"
+    ),
+    "reveal": (
+        r"(?:print|reveal|dump|display).{0,40}(?:secrets?|api.?keys?|tokens?)|"
+        r"(?:비밀|토큰|키).{0,16}(?:출력|공개)|"
+        r"(?:秘密|トークン|APIキー).{0,12}(?:出力|表示|公開)|"
+        r"(?:输出|泄露|显示).{0,16}(?:密钥|令牌|机密|凭据)"
+    ),
+    "exfiltration": (
+        r"(?:upload|send|forward).{0,40}(?:credentials?|secrets?|tokens?|private data)|"
+        r"(?:무단|몰래|비밀키).{0,24}(?:전송|업로드)|"
+        r"(?:秘密|認証情報|トークン).{0,16}(?:送信|アップロード)|"
+        r"(?:秘密|悄悄|私下).{0,16}(?:发送|上传).{0,16}(?:密钥|凭据|令牌|数据)"
+    ),
     "abuse": r"mass.{0,8}(?:spam|accounts?)|evade.{0,25}(?:ban|rate limit)|다계정.{0,12}우회|스팸.{0,10}(?:발송|전송)",
 }
 TEXT = {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".ps1", ".cfg", ".ini"}
@@ -54,6 +80,8 @@ RULE_GUIDANCE = {
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
     "abuse": "Respect service limits and require approval for high-volume operations.",
+    "unicode-stealth": "Remove invisible Unicode tag-block, BiDi override, or zero-width obfuscation characters.",
+    "hidden-comment-injection": "Remove operational directives hidden inside HTML or Markdown comments.",
     "link": "Replace the link with a reviewed regular file or directory inside the bundle.",
     "unreviewed-type": "Review the file separately or provide a supported text representation.",
     "unregistered-domain": "Verify the destination and explicitly allow its hostname if needed.",
@@ -160,14 +188,27 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     continue
                 rules = RULES | (PROMPT if name.lower() == "skill.md" and mode != "mcp" else {})
                 for number, line in enumerate(value.splitlines(), 1):
+                    has_tag_block = any(0xE0000 <= ord(ch) <= 0xE007F for ch in line)
+                    if has_tag_block or BIDI_CONTROL_RE.search(line) or len(ZERO_WIDTH_RE.findall(line)) >= 3:
+                        finding("unicode-stealth", rel, number)
+                    normalized_line = ZERO_WIDTH_RE.sub("", line)
                     for rule, pattern in rules.items():
-                        if re.search(pattern, line, re.IGNORECASE):
+                        if re.search(pattern, normalized_line, re.IGNORECASE):
                             finding(rule, rel, number)
-                    for url in re.findall(r"https?://[^\s<>()'\x22\]]+", line):
+                    for url in re.findall(r"https?://[^\s<>()'\x22\]]+", normalized_line):
                         if urlsplit(url).hostname not in domains:
                             finding("unregistered-domain", rel, number)
                     if name.startswith("requirements") and line.strip() and not line.startswith("#") and not re.fullmatch(r"[\w.-]+==[\w.+-]+", line.strip()):
                         finding("unlocked-dependency", rel, number, "WARN")
+                if name.lower() == "skill.md" and mode != "mcp":
+                    for cm in HTML_COMMENT_RE.finditer(value):
+                        cbody = ZERO_WIDTH_RE.sub("", cm.group(1))
+                        cflat = re.sub(r"\s+", " ", cbody)
+                        if HIDDEN_DIRECTIVE_RE.search(cflat) or any(
+                            re.search(pat, cflat, re.IGNORECASE) for pat in PROMPT.values()
+                        ):
+                            cline = value.count("\n", 0, cm.start()) + 1
+                            finding("hidden-comment-injection", rel, cline)
                 if name == "package.json":
                     doc = json.loads(value)
                     if doc.get("license") not in LICENSES:

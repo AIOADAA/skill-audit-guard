@@ -36,9 +36,9 @@ JSON is the default and retains `verdict`, `score`, `findings`, `sha256`, `smoke
 
 Use `text` in a terminal, paste the Markdown severity and remediation tables into a pull request comment, or open the single HTML file directly in a browser. The HTML report is self-contained and works offline. A failed smoke check after a clean static audit produces a `smoke-check` warning in the human-readable formats and SARIF. Redirect reports to a location outside the audited directory.
 
-The scanner checks for instruction overrides in English and Korean, private-file and credential access, shell channels, dynamic evaluation, hardcoded credential patterns, excess permissions, unregistered hosts, install hooks, and unlocked dependencies. It parses Python syntax and applies limits of 256 entries, 512 KiB per file, 4 MiB total, and 12 path levels. A passing bundle includes a recognized open-source license and a heading in `SKILL.md`. Source files also require a `smoke.json` manifest with declarative string checks. Review the report and bundle before use. A passing result covers the static checks performed.
+The scanner checks for instruction overrides across English, Korean, Japanese, Chinese, and Spanish (with zero-width normalization), invisible Unicode tag-block / BiDi Trojan Source stealth (`unicode-stealth`), multi-line hidden HTML comment injections (`hidden-comment-injection`), private-file and credential access, shell channels, dynamic evaluation, hardcoded credential patterns, excess permissions, unregistered hosts, install hooks, and unlocked dependencies. It parses Python syntax and applies limits of 256 entries, 512 KiB per file, 4 MiB total, and 12 path levels. A passing bundle includes a recognized open-source license and a heading in `SKILL.md`. Source files also require a `smoke.json` manifest with declarative string checks. Review the report and bundle before use. A passing result covers the static checks performed.
 
-See the [OWASP and CWE rule mapping](docs/RULES.md), [security reporting policy](SECURITY.md), and [contribution guide](CONTRIBUTING.md).
+See the [OWASP and CWE rule mapping](docs/RULES.md), [64-skill internal corpus audit](docs/CORPUS_AUDIT_64.md), [security reporting policy](SECURITY.md), and [contribution guide](CONTRIBUTING.md).
 
 ## Reviewed exceptions and baselines
 
@@ -122,11 +122,12 @@ python -m ruff check
 python -m pytest
 python -m benchmarks.run
 python -m benchmarks.adversarial_80
+python -m benchmarks.adversarial_120
 ```
 
 The [examples](examples/) include ten passing bundles. The benchmark checks each original and three local variants covering incomplete smoke checks, missing licenses, and unregistered domains. It reports 40 expected-outcome checks and the median and maximum audit time.
 
-The 80-case benchmark adds 20 harmless AST resolver simulations with a test-only benign stand-in for an execution call, 10 simulated MCP metadata signals, and 10 benign multi-file MCP controls. It reports Precision, Recall, F1 and median audit time. The metrics treat BLOCK as positive and describe this labeled fixture suite.
+The 80-case benchmark adds 20 harmless AST resolver simulations with a test-only benign stand-in for an execution call, 10 simulated MCP metadata signals, and 10 benign multi-file MCP controls. The 120-case benchmark (`benchmarks/adversarial_120.py`) expands evaluation with 10 Unicode stealth / zero-width / BiDi evasion simulations, 10 multi-line hidden HTML comment & multilingual (JA/ZH/ES) prompt/MCP simulations, and 20 multilingual benign documentation controls. It reports Precision, Recall, F1 and median audit time. The metrics treat BLOCK as positive and describe this self-built labeled fixture suite; see [docs/CORPUS_AUDIT_64.md](docs/CORPUS_AUDIT_64.md) for empirical triage across 64 internal skills.
 
 The [CI workflow](.github/workflows/ci.yml) runs on push and pull request for Python 3.11–3.13. It runs Ruff, pytest, both benchmarks, pre-commit manifest validation, and SARIF validation against the official schema. It also runs the composite action on instruction and source example bundles.
 
