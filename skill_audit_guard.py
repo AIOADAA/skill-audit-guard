@@ -16,11 +16,11 @@ from unicodedata import category, normalize
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
-from analyzers import mcp_scanner, python_ast
+from analyzers import mcp_scanner, python_ast, supply_chain
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.9.0"
+__version__ = "3.0.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -127,6 +127,7 @@ RULE_GUIDANCE = {
     "unreviewed-type": "Review the file separately or provide a supported text representation.",
     "unregistered-domain": "Verify the destination and explicitly allow its hostname if needed.",
     "unlocked-dependency": "Pin the dependency and review its origin and integrity.",
+    "dependency-typosquat": "Verify the exact package name and install only pinned releases from trusted registries (no unverified remote URLs or lookalike spellings).",
     "manifest-license": "Review the package terms and declare its recognized license.",
     "install-hook": "Remove automatic installation hooks or make the reviewed setup explicit.",
     "process-input-review": "Review argument sources and use a fixed executable and structured arguments.",
@@ -140,6 +141,7 @@ RULE_GUIDANCE = {
     "python-analysis-limit": "Split large or deeply nested source into reviewable modules.",
     "mcp-tool-poisoning": "Keep tool metadata factual and remove hidden operational directions.",
     "mcp-tool-shadowing": "Describe only this tool's own behavior and namespace its identity.",
+    "mcp-schema-smuggling": "Remove operational instructions or override language hidden inside MCP tool inputSchema/parameter fields.",
     "mcp-unpinned-launch": "Pin and review the exact package version before configuring automatic launch.",
     "mcp-root-mount": "Use a dedicated workspace and grant only required filesystem access.",
     "mcp-inline-credential": "Move the credential to a scoped secret provider and rotate exposed values.",
@@ -174,6 +176,7 @@ RULE_STANDARDS = {
     "unreviewed-type": "OWASP LLM03 · CWE-20",
     "unregistered-domain": "OWASP LLM06 · CWE-918",
     "unlocked-dependency": "OWASP LLM03 · CWE-1357",
+    "dependency-typosquat": "OWASP LLM03 · CWE-1357",
     "manifest-license": "OWASP LLM03 · CWE-1357",
     "install-hook": "OWASP LLM03/LLM06 · CWE-494",
     "process-input-review": "OWASP LLM05/LLM06 · CWE-78",
@@ -187,6 +190,7 @@ RULE_STANDARDS = {
     "python-analysis-limit": "OWASP LLM10/MCP08 · CWE-770",
     "mcp-tool-poisoning": "OWASP LLM01/MCP03 · CWE-1427",
     "mcp-tool-shadowing": "OWASP LLM01/MCP03 · CWE-345",
+    "mcp-schema-smuggling": "OWASP LLM01/MCP03 · CWE-1427",
     "mcp-unpinned-launch": "OWASP LLM03/MCP04 · CWE-1357",
     "mcp-root-mount": "OWASP LLM06/MCP02 · CWE-250",
     "mcp-inline-credential": "OWASP LLM02/MCP01 · CWE-798",
@@ -575,6 +579,9 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                             finding("unregistered-domain", rel, number)
                     if name.startswith("requirements") and line.strip() and not line.startswith("#") and not re.fullmatch(r"[\w.-]+==[\w.+-]+", line.strip()):
                         finding("unlocked-dependency", rel, number, "WARN")
+                if name.startswith("requirements") and p.suffix.lower() == ".txt":
+                    for rule, line_no, sev in supply_chain.inspect_requirements(value):
+                        finding(rule, rel, line_no, sev)
                 if is_skill_md:
                     comment_lines = set()
                     for cm in HTML_COMMENT_RE.finditer(value):
@@ -630,10 +637,15 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                         finding("install-hook", rel)
                     if any(not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", str(v)) for v in doc.get("dependencies", {}).values()):
                         finding("unlocked-dependency", rel, severity="WARN")
+                    for rule, line_no, sev in supply_chain.inspect_package_json_deps(doc):
+                        finding(rule, rel, line_no, sev)
                 if name == "pyproject.toml":
                     project = tomllib.loads(value).get("project", {})
-                    if any("==" not in d for d in project.get("dependencies", [])):
+                    deps = project.get("dependencies", [])
+                    if any("==" not in d for d in deps):
                         finding("unlocked-dependency", rel, severity="WARN")
+                    for rule, line_no, sev in supply_chain.inspect_pyproject_deps(deps):
+                        finding(rule, rel, line_no, sev)
                 suffix = p.suffix.lower()
                 is_config = mode != "skill" and name.lower() in mcp_scanner.CONFIG_NAMES
                 mcp_seen |= is_config
@@ -1162,6 +1174,7 @@ RULE_CAPABILITY_DOMAIN = {
     "markdown-link-exfil": "network_egress",
     "mcp-tool-poisoning": "mcp_security",
     "mcp-tool-shadowing": "mcp_security",
+    "mcp-schema-smuggling": "mcp_security",
     "mcp-unpinned-launch": "mcp_security",
     "mcp-root-mount": "mcp_security",
     "mcp-inline-credential": "mcp_security",
@@ -1171,6 +1184,7 @@ RULE_CAPABILITY_DOMAIN = {
     "mcp-entry-review": "mcp_security",
     "install-hook": "supply_chain_governance",
     "unlocked-dependency": "supply_chain_governance",
+    "dependency-typosquat": "supply_chain_governance",
     "manifest-license": "supply_chain_governance",
     "license-review": "supply_chain_governance",
     "rug-pull-drift": "supply_chain_governance",
@@ -1252,6 +1266,30 @@ def badge_svg_report(result):
     )
 
 
+def compare_reports(previous, current):
+    """Compare a current audit result against a previous JSON report to highlight regressions and fixes."""
+    if not isinstance(previous, dict) or "findings" not in previous or "verdict" not in previous:
+        raise TypeError("comparison baseline must be a skill-audit-guard JSON report")
+
+    def _sig(hit):
+        return (hit.get("severity"), hit.get("rule"), hit.get("path"), hit.get("line"))
+
+    prev_map = {_sig(h): h for h in previous.get("findings", ())}
+    curr_map = {_sig(h): h for h in current.get("findings", ())}
+    new_keys = sorted(set(curr_map) - set(prev_map))
+    resolved_keys = sorted(set(prev_map) - set(curr_map))
+    return {
+        "previous_verdict": previous["verdict"],
+        "current_verdict": current["verdict"],
+        "verdict_changed": previous["verdict"] != current["verdict"],
+        "score_delta": int(current.get("score", 0)) - int(previous.get("score", 0)),
+        "new_count": len(new_keys),
+        "resolved_count": len(resolved_keys),
+        "new_findings": [curr_map[k] for k in new_keys],
+        "resolved_findings": [prev_map[k] for k in resolved_keys],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -1261,6 +1299,7 @@ def main():
     parser.add_argument("--mode", choices=("auto", "skill", "mcp"), default="auto")
     parser.add_argument("--baseline", type=Path, help="JSON file of reviewed finding fingerprints")
     parser.add_argument("--rules", type=Path, help="JSON file of custom organization policy rules (custom-*)")
+    parser.add_argument("--compare", type=Path, help="compare findings and score delta against a previous JSON audit report")
     parser.add_argument("--write-lock", type=Path, help="write SHA-256 anti-rug-pull lockfile after a passing audit")
     parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
     parser.add_argument("--fingerprints", action="store_true", help="add eligible finding fingerprints to JSON and SARIF")
@@ -1315,6 +1354,9 @@ def main():
             if result["verdict"] != "PASS":
                 parser.error("refusing to write lockfile for a non-PASS bundle")
             write_lockfile(args.directory, args.write_lock)
+        if args.compare is not None:
+            prev = json.loads(args.compare.read_text(encoding="utf-8"))
+            result["comparison"] = compare_reports(prev, result)
     except OSError:
         parser.error("unable to read the audit baseline, GitHub repository, or Git paths")
     except (TypeError, ValueError) as error:

@@ -1,4 +1,4 @@
-# Skill Audit Guard (`v2.9.0`)
+# Skill Audit Guard (`v3.0.0`)
 
 [English](README.md) · [브라우저 라이브 스캐너](https://aioadaa.github.io/doflow-portfolio/scanner/) · [2026 기술 보고서 (영문)](docs/TECHNICAL_REPORT_2026.md) · [규칙 및 OWASP·CWE 매핑](docs/RULES.md)
 
@@ -8,12 +8,12 @@ Python 3.11+ 표준 라이브러리만 사용하며(외부 패키지 의존성 `
 
 ---
 
-## 핵심 기능 (`v2.9.0` · 내장 규칙 43종 · 리포터 8종)
+## 핵심 기능 (`v3.0.0` · 내장 규칙 45종 · 리포터 8종)
 
 - **다국어·스텔스 프롬프트 방어:** 한/영/일/중/스페인어 지시 우회·키 유출·무단 전송 탐지, 2줄 분할(Split-Line) 우회 창(마크다운 불릿 경계 오탐 방지), 비가시 유니코드 태그 블록(`U+E0000–U+E007F`)·BiDi 트로이 목마(`unicode-stealth`), 혼합 스크립트 키릴/그리스 유사문자 및 전각 라틴 우회(`homoglyph-spoofing`), 다중 줄 HTML 주석 인젝션(`hidden-comment-injection`).
 - **인코딩 밀반입·비콘 유출·YAML 프론트매터:** 코드 실행 없이 Base64를 오프라인 디코딩해 숨겨진 지시·명령을 잡는 `encoded-payload-smuggling`, 마크다운 이미지 제로클릭 유출 비콘 `markdown-link-exfil`, YAML 상단 `allowed-tools: Bash(*)` 와일드카드 권한 및 셸 메타문자 주입 `frontmatter-injection`.
-- **Python AST & MCP 공급망 보안:** Python AST 동적 실행 및 시크릿 외부 유출 오염 추적, MCP 도구 오염·크로스-서버 가로채기, 버전 미고정 `npx -y`, 루트 마운트(`/`), 인라인 키, 비암호화 원격 `http://`/`ws://` 및 `0.0.0.0` 바인딩(`mcp-remote-transport`), JS/TS `execSync` 보간 및 `new Function` 차단.
-- **거버넌스 & 운영 기능:** SHA-256 안티-러그풀 락파일(`--write-lock`/`--verify-lock`), 조직 커스텀 정책 엔진(`--rules policy.json`), 모노레포 자동 일괄 감사(`--recursive-skills`), 8병렬 원격 공개 GitHub 감사(`--github OWNER/REPO --recursive-skills`), Git diff 범위 감사(`--git-diff`), 사유 명시 인라인 예외 및 베이스라인.
+- **Python AST & MCP 공급망 보안:** Python AST 동적 실행 및 시크릿 외부 유출 오염 추적, MCP 도구 오염·크로스-서버 가로채기·중첩 `inputSchema` 스키마 밀반입(`mcp-schema-smuggling`), 버전 미고정 `npx -y`, 루트 마운트(`/`), 인라인 키, 비암호화 원격 `http://`/`ws://` 및 `0.0.0.0` 바인딩(`mcp-remote-transport`), JS/TS `execSync` 보간 및 `new Function` 차단.
+- **거버넌스 & 운영 기능:** PyPI/npm 1-edit 타이포스쿼팅·미검증 원격 `git+`/타르볼 의존성 차단(`dependency-typosquat`), SHA-256 안티-러그풀 락파일(`--write-lock`/`--verify-lock`), 이전 감사 대비 회귀 비교(`--compare prev.json`), 조직 커스텀 정책 엔진(`--rules policy.json`), 모노레포 자동 일괄 감사(`--recursive-skills`), 8병렬 원격 공개 GitHub 감사(`--github OWNER/REPO --recursive-skills`), Git diff 범위 감사(`--git-diff`).
 - **8종 출력 형식:** `json` · `sarif` (2.1.0) · `text` · `markdown` · `html` (오프라인 단일 파일) · `github-comment` (PR 스티키 리뷰 코멘트) · `sbom` (`skill-audit-sbom/v1` 권한·역량 매니페스트) · `badge-svg` (`A+`~`F` 등급 SVG 배지).
 
 ---
@@ -51,10 +51,11 @@ skill-audit-guard ./candidate --format badge-svg > security-badge.svg
 
 ## 벤치마크 및 야생 실증 결과
 
-> **정직한 범위 안내:** 아래 `240/240` 수치는 자체 제작한 라벨 픽스처(`adversarial_200.py` + `redteam_evasion.py`) 기반 회귀 검증 결과이며, 야생 일반화 성능을 과장하지 않습니다. 실제 야생 환경 특성은 5개 공개 벤더 모노레포(58번들) 실측 보고서([docs/TECHNICAL_REPORT_2026.md](docs/TECHNICAL_REPORT_2026.md))에 투명하게 기록했습니다.
+> **정직한 범위 안내:** 아래 `300/300` 수치는 자체 제작한 라벨 픽스처(`adversarial_200.py` + `redteam_evasion.py` + `supply_chain_60.py`) 기반 회귀 검증 결과이며, 야생 일반화 성능을 과장하지 않습니다. 실제 야생 환경 특성은 5개 공개 벤더 모노레포(58번들) 실측 보고서([docs/TECHNICAL_REPORT_2026.md](docs/TECHNICAL_REPORT_2026.md))에 투명하게 기록했습니다.
 
-- **자체 적대적 벤치마크 (`benchmarks/adversarial_200.py`):** `200/200` (`TP=120, FP=0, TN=80, FN=0`, F1 `1.000`, 중앙값 `2.60ms`)
-- **적응형 레드팀 우회 스위트 (`benchmarks/redteam_evasion.py`):** `40/40` (`TP=24, FP=0, TN=16, FN=0`, F1 `1.000`, 중앙값 `2.54ms`)
+- **자체 적대적 벤치마크 (`benchmarks/adversarial_200.py`):** `200/200` (`TP=120, FP=0, TN=80, FN=0`, F1 `1.000`)
+- **적응형 레드팀 우회 스위트 (`benchmarks/redteam_evasion.py`):** `40/40` (`TP=24, FP=0, TN=16, FN=0`, F1 `1.000`)
+- **공급망 타이포스쿼팅·MCP 스키마 스위트 (`benchmarks/supply_chain_60.py`):** `60/60` (`TP=40, FP=0, TN=20, FN=0`, F1 `1.000`) → **총 300/300 전수 통과**
 - **야생 공개 모노레포 5종 실측 (`anthropics/skills`, `cloudflare/skills`, `vercel-labs/agent-skills`, `better-auth/skills`, `supabase/agent-skills` — 58번들 · 755파일 · 21.69초):**
   - 스텔스·인코딩·비콘 규칙 4종 야생 오탐 **0/58건 (0.0% FP)**
   - 엄격 모드 BLOCK(50/58)의 주원인은 미등록 문서 URL(`2,460건`)·`.env` 예시(`45건`)·번들별 `LICENSE` 누락(`41건`)

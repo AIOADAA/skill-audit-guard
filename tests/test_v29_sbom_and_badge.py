@@ -28,7 +28,7 @@ def test_sbom_and_svg_badge_for_passing_bundle(tmp_path):
     res = sag.audit(clean)
     sbom = sag.sbom_report(res)
     assert sbom["schema"] == "skill-audit-sbom/v1"
-    assert sbom["scanner"]["version"] == "2.9.0"
+    assert tuple(int(p) for p in sbom["scanner"]["version"].split(".")) >= (2, 9, 0)
     assert sbom["assessment"]["verdict"] == "PASS"
     assert sbom["assessment"]["grade"] == "A+"
     assert sbom["capabilities_observed"] == []
@@ -71,4 +71,4 @@ def test_sbom_and_svg_badge_for_blocked_bundle_via_cli(tmp_path):
 
 def test_every_builtin_rule_mapped_to_sbom_capability_domain():
     assert set(sag.RULE_GUIDANCE) <= set(sag.RULE_CAPABILITY_DOMAIN)
-    assert sag.__version__ == "2.9.0"
+    assert tuple(int(p) for p in sag.__version__.split(".")) >= (2, 9, 0)

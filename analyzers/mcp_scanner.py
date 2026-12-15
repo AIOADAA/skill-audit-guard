@@ -150,6 +150,28 @@ def unpinned_npx(command, args):
                            for name, separator, version in pins)
 
 
+def _walk_schema_smuggling(schema_obj):
+    """Detect prompt injection or shadowing smuggled inside MCP inputSchema/parameters fields."""
+    stack = [schema_obj]
+    seen = 0
+    while stack and seen < 512:
+        cur = stack.pop()
+        seen += 1
+        if isinstance(cur, dict):
+            for key, val in cur.items():
+                if key in {"description", "default", "title", "const", "pattern", "example"} and isinstance(val, str):
+                    if POISON.search(val) or SHADOW.search(val):
+                        yield "mcp-schema-smuggling", 1, "BLOCK"
+                elif key in {"examples", "enum"} and isinstance(val, list):
+                    for item in val:
+                        if isinstance(item, str) and (POISON.search(item) or SHADOW.search(item)):
+                            yield "mcp-schema-smuggling", 1, "BLOCK"
+                elif isinstance(val, (dict, list)):
+                    stack.append(val)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+
+
 def inspect_config(text):
     try:
         root = json.loads(text)
@@ -203,6 +225,10 @@ def inspect_config(text):
     for tool in tools:
         if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"].strip():
             yield "mcp-config-review", 1, "WARN"
+            continue
+        for schema_key in ("inputSchema", "parameters", "schema"):
+            if isinstance(tool.get(schema_key), dict):
+                yield from _walk_schema_smuggling(tool[schema_key])
     pending = [root]
     while pending:
         current = pending.pop()
@@ -210,7 +236,11 @@ def inspect_config(text):
             content = current.get("description")
             if isinstance(content, str):
                 yield from descriptions(content, 1)
-            pending.extend(current.values())
+            for key, val in current.items():
+                if key in {"inputSchema", "parameters", "schema"}:
+                    continue
+                if isinstance(val, (dict, list)):
+                    pending.append(val)
         elif isinstance(current, list):
             pending.extend(current)
 

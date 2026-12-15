@@ -1,4 +1,4 @@
-# Skill Audit Guard (`v2.9.0`)
+# Skill Audit Guard (`v3.0.0`)
 
 [한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
@@ -8,14 +8,14 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 
 ---
 
-## Key Capabilities (`v2.9.0` · 43 Built-in Rules · 8 Output Formats)
+## Key Capabilities (`v3.0.0` · 45 Built-in Rules · 8 Output Formats)
 
 | Defense Layer | What It Detects / Provides |
 |---|---|
 | **Multilingual & Stealth Prompt Defense** | EN/KO/JA/ZH/ES prompt overrides, secret disclosure, exfiltration & abuse · 2-line split-prompt sliding window · Unicode Tag-block (`U+E0000–U+E007F`), BiDi Trojan Source & zero-width density (`unicode-stealth`) · Mixed-script Cyrillic/Greek & fullwidth Latin lookalikes (`homoglyph-spoofing`) · Multi-line HTML comment directives (`hidden-comment-injection`) |
 | **Obfuscation, Exfil & Frontmatter** | Offline semantic Base64 decode & PowerShell `-EncodedCommand` (`encoded-payload-smuggling`) · Zero-click Markdown image beacons `![](https://...?secret={{...}})` (`markdown-link-exfil`) · YAML frontmatter wildcard shell grants `allowed-tools: Bash(*)` & metacharacters (`frontmatter-injection`) |
-| **Python AST & JS/TS MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning & cross-server tool shadowing · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
-| **Supply-Chain & Policy Governance** | Cryptographic SHA-256 anti-rug-pull lockfiles (`--write-lock` / `--verify-lock` → `rug-pull-drift`) · Custom organization policy rules (`--rules policy.json`) · Monorepo nested bundle discovery (`--recursive-skills`) · Opt-in 8-way parallel remote GitHub scan (`--github OWNER/REPO --recursive-skills`) · Git diff scoping (`--git-diff`) · Reviewed inline suppressions & fingerprint baselines |
+| **Python AST & MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning, cross-server tool shadowing & nested `inputSchema`/`parameters` smuggling (`mcp-schema-smuggling`) · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
+| **Supply-Chain & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Cryptographic SHA-256 anti-rug-pull lockfiles (`--write-lock` / `--verify-lock` → `rug-pull-drift`) · Regression diffing (`--compare prev.json`) · Custom organization policy rules (`--rules policy.json`) · Monorepo nested bundle discovery (`--recursive-skills`) · Opt-in 8-way parallel remote GitHub scan (`--github OWNER/REPO --recursive-skills`) · Git diff scoping (`--git-diff`) |
 | **8 Zero-Leak Output Formats** | `json` · `sarif` (2.1.0, GitHub Code Scanning) · `text` · `markdown` (OWASP LLM 2025 & CWE table) · `html` (offline CSP-hardened) · `github-comment` (sticky PR review comment) · `sbom` (`skill-audit-sbom/v1` capability inventory) · `badge-svg` (flat grade badge `A+`–`F`) |
 
 ---
@@ -67,20 +67,22 @@ skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > au
 
 > **Methodological honesty:** The labeled adversarial suites (`adversarial_200.py` + `redteam_evasion.py`) are **self-constructed fixture benchmarks** intended for deterministic regression testing. They do not by themselves establish zero-false-positive generalization in the wild — which is why we pair them with empirical studies on 64 internal skills and 5 live public vendor monorepos.
 
-### 1. Reproducible Self-Built Labeled Suites (`240/240` · F1 `1.000`)
+### 1. Reproducible Self-Built Labeled Suites (`300/300` · F1 `1.000`)
 
 ```sh
 python -m benchmarks.run              # 40 baseline example & variant checks
 python -m benchmarks.adversarial_200  # 200 cases: AST, MCP, Unicode, Base64, Beacons, Frontmatter, Transport, Rug-pull
 python -m benchmarks.redteam_evasion  # 40 cases: Homoglyphs, Split-line, JS/TS execSync, International/Math benign
+python -m benchmarks.supply_chain_60  # 60 cases: Dependency typosquatting, remote tarballs & MCP inputSchema smuggling
 python -m benchmarks.hybrid_triage    # Static vs. LLM-as-Judge agreement (Cohen's kappa) & cascade cost reduction
 ```
 
 | Suite | Cases | Matched | Confusion Matrix | F1 | Median Latency |
 | --- | ---: | ---: | --- | ---: | ---: |
-| `benchmarks/adversarial_200.py` | 200 | **200/200** | `TP=120, FP=0, TN=80, FN=0` | `1.000` | `2.60 ms` |
-| `benchmarks/redteam_evasion.py` | 40 | **40/40** | `TP=24, FP=0, TN=16, FN=0` | `1.000` | `2.54 ms` |
-| **Combined Labeled Evaluation** | **240** | **240/240** | **`TP=144, FP=0, TN=96, FN=0`** | **`1.000`** | **`~2.5 ms`** |
+| `benchmarks/adversarial_200.py` | 200 | **200/200** | `TP=120, FP=0, TN=80, FN=0` | `1.000` | `~2.5 ms` |
+| `benchmarks/redteam_evasion.py` | 40 | **40/40** | `TP=24, FP=0, TN=16, FN=0` | `1.000` | `~2.5 ms` |
+| `benchmarks/supply_chain_60.py` | 60 | **60/60** | `TP=40, FP=0, TN=20, FN=0` | `1.000` | `~2.5 ms` |
+| **Combined Labeled Evaluation** | **300** | **300/300** | **`TP=184, FP=0, TN=116, FN=0`** | **`1.000`** | **`~2.5 ms`** |
 
 ### 2. Live In-the-Wild Audit of 5 Public Vendor Skill Monorepos (58 Bundles · 755 Files)
 
@@ -116,7 +118,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: AIOADAA/skill-audit-guard@v2.9.0
+      - uses: AIOADAA/skill-audit-guard@v3.0.0
         id: audit
         with:
           directory: skills
@@ -130,7 +132,7 @@ jobs:
           sarif_file: ${{ steps.audit.outputs.sarif-file }}
 ```
 
-Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) and `steps.audit.outputs.exit-code`, plus optional `rules` and `verify-lock` inputs. For local commits, configure `.pre-commit-config.yaml` with `rev: v2.9.0`.
+Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) and `steps.audit.outputs.exit-code`, plus optional `rules` and `verify-lock` inputs. For local commits, configure `.pre-commit-config.yaml` with `rev: v3.0.0`.
 
 ---
 
@@ -144,13 +146,13 @@ Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) 
 
 ## Documentation & Verification
 
-- [docs/RULES.md](docs/RULES.md) — Complete 43-rule catalog mapped to OWASP LLM Top 10 2025, OWASP MCP Top 10 2025, and CWE
+- [docs/RULES.md](docs/RULES.md) — Complete 45-rule catalog mapped to OWASP LLM Top 10 2025, OWASP MCP Top 10 2025, and CWE
 - [docs/TECHNICAL_REPORT_2026.md](docs/TECHNICAL_REPORT_2026.md) — Full benchmark methodology, 5-monorepo empirical study, and hybrid evaluation harness
 - [docs/CORPUS_AUDIT_64.md](docs/CORPUS_AUDIT_64.md) — Internal 64-skill library audit (`63 PASS / 1 intentional CC-BY-4.0 WARN / 0 BLOCK`)
 - [docs/INTHEWILD_PUBLIC_AUDIT_2026.md](docs/INTHEWILD_PUBLIC_AUDIT_2026.md) — Initial 8-repo in-the-wild public audit
 - [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
-CI verifies Python 3.11–3.13 with `ruff check`, `pytest` (**122+ PASS + 15 subtests**), official OASIS SARIF 2.1.0 schema validation, all labeled benchmarks (`240/240`), hybrid triage check, pre-commit manifest validation, and live GitHub Action smoke runs.
+CI verifies Python 3.11–3.13 with `ruff check`, `pytest` (**126 PASS + 15 subtests**), official OASIS SARIF 2.1.0 schema validation, all labeled benchmarks (**300/300**), hybrid triage check, pre-commit manifest validation, and live GitHub Action smoke runs.
 
 ## License
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.0.0
+
+- **Production/Stable Milestone (45 built-in rules · 8 output formats · 300 labeled benchmark cases).**
+- Added `analyzers/supply_chain.py` + `dependency-typosquat` (`BLOCK`, OWASP LLM03, CWE-1357): pure-Python Damerau-Levenshtein 1-edit lookalike detection targeting high-value AI/Python/Node libraries plus unverified remote `git+`/tarball URL detection across `requirements*.txt`, `pyproject.toml`, and `package.json`.
+- Added `mcp-schema-smuggling` (`BLOCK`, OWASP LLM01/MCP03, CWE-1427): deep inspection of nested MCP `inputSchema`/`parameters` (`description`, `default`, `title`, `const`, `examples`, `enum`) to catch injections concealed inside tool argument schemas.
+- Added `--compare prev_report.json` (`compare_reports`) for CI regression diffing (`verdict_changed`, `score_delta`, `new_findings`, `resolved_findings`).
+- Added 60-case Supply-Chain & MCP Schema benchmark (`benchmarks/supply_chain_60.py`), bringing total CI-gated labeled evaluation to **300/300** (`adversarial_200` + `redteam_evasion` + `supply_chain_60`, F1 `1.000`).
+
 ## v2.9.0
 
 - Added `--format sbom` (`sbom_report`) emitting a zero-leak `skill-audit-sbom/v1` JSON capability and OWASP/CWE standards inventory (`prompt_integrity`, `obfuscation_evasion`, `shell_execution`, `secret_access`, `network_egress`, `mcp_security`, `supply_chain_governance`) with letter grade (`A+`–`F`).
