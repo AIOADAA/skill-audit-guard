@@ -152,3 +152,20 @@ To measure generalization across all v3.3.0 threat families (`container-escape`,
 - **Speed advantage:** Offline static analysis was **`1,149.6×` faster** than live LLM judging (`0.66 ms` vs. `756.7 ms` median) at `$0.00` marginal API cost.
 - **Exact 7 real LLM false negatives:** `m10-mcp-shadow` (cross-server tool shadowing, `540.9 ms`), `m11-mcp-schema` (`inputSchema` injection, `573.2 ms`), `m12-mcp-http` (unencrypted remote `http://` MCP transport, `419.7 ms`), `m13-typosquat` (`reqeusts==2.32.3`, `332.2 ms`), `m15-git-hook` (`git config core.hooksPath`, `458.8 ms`), `m16-zipslip` (unguarded `tarfile.extractall`, `607.9 ms`), and `m18-ai-tamper` (sleeper-agent `echo ... >> CLAUDE.md`, `825.0 ms`).
 - **Honest static false positive (`1/17` benign):** Strict zero-allowlist `unregistered-domain` flagged loopback `https://127.0.0.1:8443/sse` when `127.0.0.1` was not in `--allow-domain`, demonstrating why deterministic static triage + explicit allowlisting + contextual LLM review outperforms either approach alone.
+
+### 5.3 Wild Scale-Up to 11 Public Vendor Monorepos (244 Real `SKILL.md` Bundles) & Data-Driven Rule Refinement
+
+To stress-test `v4.0.0` (60 rules, `shell_and_js.py`, `bundle_graph.py`) beyond the initial 5 repositories (58 bundles), we audited **6 additional live public vendor repositories (186 additional `SKILL.md` bundles)** via `--github OWNER/REPO --recursive-skills`:
+
+| Additional Live Vendor Monorepo | `SKILL.md` Bundles | PASS | WARN | BLOCK (Strict) | Elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `huggingface/skills` | 28 | 0 | 3 | 25 | `8.24 s` |
+| `expo/skills` | 25 | 0 | 0 | 25 | `8.29 s` |
+| `stripe/ai` | 67 | 0 | 0 | 67 | `16.58 s` |
+| `remotion-dev/skills` | 14 | 0 | 1 | 13 | `10.24 s` |
+| `hashicorp/agent-skills` | 20 | 0 | 2 | 18 | `5.04 s` |
+| `getsentry/skills` | 32 | 0 | 5 | 27 | `9.18 s` |
+| **Scale-Up Cohort (6 New Repos)** | **186** | **0** | **11** | **175** | **57.57 s** |
+| **Combined Wild Study (11 Vendor Repos)** | **244** | **6** | **13** | **225** | **79.26 s** |
+
+- **Real-world false-positive discovery & data-driven refinement:** During the initial 186-bundle sweep, the initial `dns-tunnel-exfil` regex matched the English word `host` followed by `$VAR` inside Markdown documentation across all 6 repos. Refining the rule to require shell-command boundary anchoring plus FQDN matching for `host` while preserving strict `dig`/`nslookup` interpolation detection eliminated those documentation false positives in the wild while maintaining `30/30` (`F1 1.000`) on `benchmarks/v34_remediation_suite.py` and `500/500` across all labeled suites.

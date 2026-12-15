@@ -1,5 +1,15 @@
 # Changelog
 
+## v4.0.0
+
+- **Major Architectural Release — Milestone 60 Built-in Rules · 10 Output Formats · 500/500 Labeled Benchmark Cases · 11 Public Vendor Monorepos (244 Real `SKILL.md` Bundles) Wild Empirical Study.**
+- Added **`analyzers/shell_and_js.py`**: deep static analyzer for multi-stage shell obfuscation (`shell-obfuscated-exec`: `$IFS`, ANSI-C hex/octal escapes, piped `base64 -d`/`rev`/`xxd` into `sh`, `eval $(...)`, `curl|python3`), scheduled/service/miner persistence (`persistence-cron-service`: `crontab`, `/etc/cron*`, `systemctl enable`, `schtasks /create`, `LaunchAgents`, `xmrig`/`stratum+tcp://`), cross-line JS/TS secret-to-network exfiltration (`js-secret-egress`), obfuscated JS dynamic execution (`js-obfuscated-eval`), and unpinned `Dockerfile`/`:latest` or `@main`/`@master` GitHub Actions (`unpinned-docker-or-action`).
+- Added **`analyzers/bundle_graph.py`**: cross-file skill bundle dependency graph (`SKILL.md` → referenced scripts/configs) and multi-file attack-chain correlator (`cross-file-kill-chain`, emitting `result["bundle_graph"]` when edges or cross-file chains exist).
+- Added **`prompt-role-escalation`** (`<|im_start|>system`, `<|system|>`, `[INST] <<SYS>>`, fake `System:` headers) and **`sensitive-cloud-config`** (`~/.aws/credentials`, `~/.kube/config`, `~/.docker/config.json`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`, `~/.netrc`, `~/.gnupg/`).
+- Added **10th Output Format: `--format cyclonedx`** (`cyclonedx_report`) emitting CycloneDX 1.5 JSON SBOM (`bomFormat: "CycloneDX"`, `specVersion: "1.5"`) with CWE/OWASP vulnerability mappings and zero source-text leakage.
+- Added **120-case `benchmarks/v40_deep_analysis_suite.py`** (`120/120`, F1 `1.000`, median `4.10 ms`), reaching **500/500** CI-gated labeled benchmark cases and **149 PASS + 15 subtests**.
+- Expanded live wild empirical study to **11 public vendor monorepos (244 real `SKILL.md` bundles)** and tightened `dns-tunnel-exfil` based on real wild prose false-positive discovery (`host` word in Markdown docs).
+
 ## v3.4.0
 
 - Added **`--format fix-plan`** (`fix_plan_data` / `fix_plan_report`, 9th output format): generates a prioritized (`P0`/`P1`), zero-leak Markdown remediation checklist grouped by rule with exact `file:line` locations, OWASP/CWE standards, actionable fixes, and verification commands.

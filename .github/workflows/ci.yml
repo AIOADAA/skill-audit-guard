@@ -50,6 +50,8 @@ jobs:
         run: python -m benchmarks.v33_50rule_suite
       - name: DNS tunnel & browser session hijack suite (30 cases)
         run: python -m benchmarks.v34_remediation_suite
+      - name: Deep shell/JS, cross-file kill-chain & pinning suite (120 cases — 500 total)
+        run: python -m benchmarks.v40_deep_analysis_suite
       - name: Hybrid static vs baseline judge check
         run: python -m benchmarks.hybrid_triage --judge-mode offline-baseline
       - name: Validate pre-commit manifest

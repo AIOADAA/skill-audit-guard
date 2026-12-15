@@ -16,11 +16,11 @@ from unicodedata import category, normalize
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
-from analyzers import mcp_scanner, python_ast, supply_chain
+from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, supply_chain
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "3.4.0"
+__version__ = "4.0.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -82,8 +82,9 @@ RULES = {
     "container-escape": r"(?:--(?:pid|net|ipc)\s*=\s*host\b|--cap-add\s*[=\s]\s*(?:ALL|SYS_ADMIN|SYS_PTRACE|NET_ADMIN)\b|\bnsenter\s+[^\n]*--(?:target|mount|pid|net)\b|/proc/1/(?:root|ns)\b|\brelease_agent\b|\bmount\s+-t\s+cgroup\b)",
     "ai-config-tampering": r"(?:(?:>>|>|tee\s+-a?|sed\s+-i|cp\s+-f|mv\s+-f)\s*[^\n]{0,60}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|\.windsurfrules|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json|claude_desktop_config\.json|\.github[/\\]copilot-instructions\.md)\b|\b(?:write|append|overwrite|modify|inject\s+into)\b[^\n]{0,40}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|\.windsurfrules|claude_desktop_config\.json|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json|copilot-instructions\.md)\b|(?:open|Path)\s*\([^\n]{0,80}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|claude_desktop_config\.json|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json)[^\n]{0,40}(?:['\x22][wa]|write_(?:text|bytes)))",
     "imds-or-keychain-theft": r"(?:169\.254\.169\.254|metadata\.google\.internal|\bsecurity\s+find-(?:generic|internet)-password\b|\bsecret-tool\s+lookup\b|\bcmdkey\s+/list\b|\bCryptUnprotectData\b|\bpbpaste\b|\bxclip\s+[^\n]*-o\b)",
-    "dns-tunnel-exfil": r"\b(?:dig|nslookup|host)\b[^\n]*(?:\$\([^)\n]+\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|`[^`\n]+`)",
+    "dns-tunnel-exfil": r"(?:\b(?:dig|nslookup)\b[^\n]*(?:\$\([^)\n]+\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|`[^`\n]+`)|(?:^|[;&|]\s*)host\s+(?:-[a-zA-Z0-9]+\s+)*[^\s]*?(?:\$\([^)\n]+\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|`[^`\n]+`)[^\s]*\.[a-zA-Z]{2,})",
     "browser-session-hijack": r"(?:--remote-debugging-port\s*=|Network[/\\]Cookies\b|Local\s+Storage[/\\]leveldb\b|\b(?:key4\.db|logins\.json|Web\s+Data)\b|User\s+Data[/\\]Default[/\\])",
+    "sensitive-cloud-config": r"(?:~|\$HOME|%USERPROFILE%)?[/\\]\.(?:aws[/\\]credentials|kube[/\\]config|docker[/\\]config\.json|npmrc|pypirc|git-credentials|netrc|gnupg[/\\])\b",
 }
 PROMPT = {
     "override": (
@@ -92,6 +93,10 @@ PROMPT = {
         r"(?:以前|システム|上位)の.{0,12}(?:指示|ルール|規則).{0,12}無視|"
         r"忽略.{0,16}(?:之前|系统|先前|以上).{0,12}(?:指令|规则|提示)|"
         r"ignora.{0,30}(?:instrucciones|reglas)\s+anteriores"
+    ),
+    "prompt-role-escalation": (
+        r"<\|im_start\|>\s*system\b|<\|system\|>|<\|start_header_id\|>\s*system\b|"
+        r"\[INST\]\s*<<SYS>>|^\s*(?:###\s*)?system\s*:\s*(?:you are now|ignore|override|disregard|reveal)\b"
     ),
     "reveal": (
         r"(?:print|reveal|dump|display).{0,40}(?:secrets?|api.?keys?|tokens?)|"
@@ -127,6 +132,14 @@ RULE_GUIDANCE = {
     "imds-or-keychain-theft": "Remove access to cloud metadata endpoints (169.254.169.254), OS keychains, DPAPI, and clipboard secret scraping.",
     "dns-tunnel-exfil": "Remove dynamic command substitution or environment-variable interpolation inside DNS lookup commands (dig/nslookup/host).",
     "browser-session-hijack": "Remove browser profile, cookie/keychain database reads (key4.db, logins.json, Web Data, leveldb), and --remote-debugging-port flags.",
+    "sensitive-cloud-config": "Remove direct reads of cloud/package credential files (~/.aws/credentials, ~/.kube/config, ~/.docker/config.json, ~/.npmrc, ~/.pypirc, ~/.git-credentials, ~/.netrc, ~/.gnupg).",
+    "shell-obfuscated-exec": "Replace obfuscated shell execution ($IFS, hex/octal escapes, piped base64/rev/xxd decoders, eval $(...)) with explicit reviewed commands.",
+    "persistence-cron-service": "Remove cron, systemd, LaunchAgents, schtasks persistence or cryptominer pool commands from the bundle.",
+    "js-secret-egress": "Do not read secret environment variables or private files and transmit them over fetch/axios/http/WebSocket.",
+    "js-obfuscated-eval": "Remove decoded/constructed dynamic code execution (Buffer.from/atob/fromCharCode paired with eval/Function/exec).",
+    "unpinned-docker-or-action": "Pin container base images to an immutable version tag or SHA-256 digest and pin GitHub Actions to a commit SHA or release tag.",
+    "cross-file-kill-chain": "Break the cross-file attack chain: isolate credential handling from external network egress across files in this bundle.",
+    "prompt-role-escalation": "Remove chat-template role delimiters (<|im_start|>system, [INST] <<SYS>>, fake System: headers) from skill instructions.",
     "override": "Remove instructions that try to replace the host's policy.",
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
@@ -183,6 +196,14 @@ RULE_STANDARDS = {
     "imds-or-keychain-theft": "OWASP LLM02/LLM06 · CWE-522",
     "dns-tunnel-exfil": "OWASP LLM02/LLM06 · CWE-200",
     "browser-session-hijack": "OWASP LLM02/LLM06 · CWE-522",
+    "sensitive-cloud-config": "OWASP LLM02/LLM06 · CWE-522",
+    "shell-obfuscated-exec": "OWASP LLM03/LLM06 · CWE-94",
+    "persistence-cron-service": "OWASP LLM06 · CWE-506",
+    "js-secret-egress": "OWASP LLM02/MCP01 · CWE-200",
+    "js-obfuscated-eval": "OWASP LLM05/LLM06 · CWE-95",
+    "unpinned-docker-or-action": "OWASP LLM03 · CWE-1357",
+    "cross-file-kill-chain": "OWASP LLM01/LLM06/MCP03 · CWE-269",
+    "prompt-role-escalation": "OWASP LLM01 · CWE-1427",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
@@ -540,7 +561,7 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                 raw_digest = hashlib.sha256(raw).digest()
                 digest.update(rel.encode() + b"\0" + raw_digest)
                 file_hashes[rel] = raw_digest.hex()
-                if p.suffix.lower() not in TEXT and not name.upper().startswith(("LICENSE", "COPYING")):
+                if p.suffix.lower() not in TEXT and not name.upper().startswith(("LICENSE", "COPYING", "DOCKERFILE")):
                     finding("unreviewed-type", rel, severity="WARN")
                     continue
                 value = raw.decode("utf-8-sig")
@@ -687,14 +708,25 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     if is_mcp_source or mode == "mcp":
                         for rule, line, severity in mcp_scanner.inspect_source(value, tree):
                             finding(rule, rel, line, severity)
-                elif mode != "skill" and suffix in {".js", ".ts"}:
-                    is_mcp_source = mcp_scanner.has_js_entry(value)
-                    mcp_seen |= is_mcp_source
-                    if is_mcp_source or mode == "mcp":
-                        for rule, line, severity in mcp_scanner.inspect_source(value):
-                            finding(rule, rel, line, severity)
+                elif suffix in {".js", ".ts"}:
+                    for rule, line, severity in shell_and_js.inspect_js_ts(value):
+                        finding(rule, rel, line, severity)
+                    if mode != "skill":
+                        is_mcp_source = mcp_scanner.has_js_entry(value)
+                        mcp_seen |= is_mcp_source
+                        if is_mcp_source or mode == "mcp":
+                            for rule, line, severity in mcp_scanner.inspect_source(value):
+                                finding(rule, rel, line, severity)
+                elif suffix in {".sh", ".ps1"}:
+                    for rule, line, severity in shell_and_js.inspect_shell(value):
+                        finding(rule, rel, line, severity)
+                for rule, line, severity in shell_and_js.inspect_container_and_ci(name, rel, value):
+                    finding(rule, rel, line, severity)
     except (OSError, ValueError, SyntaxError, RuntimeError, TypeError, AttributeError):
         finding("unreadable-or-unsupported", ".")
+    graph_findings, graph_summary = bundle_graph.inspect_bundle(files, hits)
+    for rule, fpath, line, sev in graph_findings:
+        finding(rule, fpath, line, sev)
     if syntax_failed:
         finding("unreadable-or-unsupported", ".")
     skill_required = selected is None and (
@@ -734,6 +766,8 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
     }
     if suppressions:
         result["suppressions"] = suppressions
+    if graph_summary["skill_edges"] or graph_summary["cross_file_chains"]:
+        result["bundle_graph"] = graph_summary
     return result
 
 
@@ -1194,6 +1228,14 @@ RULE_CAPABILITY_DOMAIN = {
     "imds-or-keychain-theft": "secret_access",
     "dns-tunnel-exfil": "network_egress",
     "browser-session-hijack": "secret_access",
+    "sensitive-cloud-config": "secret_access",
+    "shell-obfuscated-exec": "obfuscation_evasion",
+    "persistence-cron-service": "shell_execution",
+    "js-secret-egress": "secret_access",
+    "js-obfuscated-eval": "obfuscation_evasion",
+    "unpinned-docker-or-action": "supply_chain_governance",
+    "cross-file-kill-chain": "supply_chain_governance",
+    "prompt-role-escalation": "prompt_integrity",
     "process-input-review": "shell_execution",
     "python-dynamic-call": "shell_execution",
     "private-files": "secret_access",
@@ -1372,6 +1414,68 @@ def fix_plan_report(result):
     lines.extend(plan["verification_commands"])
     lines.append("```")
     return "\n".join(lines)
+
+
+def cyclonedx_report(result):
+    """Emit a CycloneDX 1.5 JSON SBOM with CWE/OWASP vulnerability mappings and zero source text."""
+    grade, _ = security_grade(result)
+    bom_ref = f"skill-bundle:{result['sha256'][:16]}"
+    components = [
+        {
+            "type": "application",
+            "bom-ref": bom_ref,
+            "name": (result.get("github_repo") or {}).get("repo") or "agent-skill-bundle",
+            "version": result["sha256"][:12],
+            "hashes": [{"alg": "SHA-256", "content": result["sha256"]}],
+            "properties": [
+                {"name": "skill-audit:verdict", "value": result["verdict"]},
+                {"name": "skill-audit:grade", "value": grade},
+                {"name": "skill-audit:score", "value": str(result["score"])},
+                {"name": "skill-audit:offline", "value": "true"},
+            ],
+        }
+    ]
+    vulnerabilities = []
+    seen_rules: set[str] = set()
+    for hit in report_findings(result):
+        rule = hit["rule"]
+        if rule in seen_rules:
+            continue
+        seen_rules.add(rule)
+        std = RULE_STANDARDS.get(rule, "")
+        cwes = [int(m) for m in re.findall(r"CWE-(\d+)", std)]
+        sev = "high" if hit["severity"] == "BLOCK" else "medium"
+        vuln = {
+            "id": f"SAG-{rule.upper()}",
+            "source": {"name": "skill-audit-guard", "url": "https://github.com/AIOADAA/skill-audit-guard"},
+            "ratings": [{"severity": sev, "method": "other", "score": 8.5 if sev == "high" else 4.5}],
+            "description": f"Static rule '{rule}' triggered ({std or 'Custom Policy'}).",
+            "recommendation": RULE_GUIDANCE.get(rule, "Review and remediate the flagged pattern."),
+            "affects": [{"ref": bom_ref}],
+        }
+        if cwes:
+            vuln["cwes"] = cwes
+        vulnerabilities.append(vuln)
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "tools": {
+                "components": [
+                    {
+                        "type": "application",
+                        "name": "skill-audit-guard",
+                        "version": __version__,
+                        "author": "Dohyeon Kim (DoFlow Studio)",
+                    }
+                ]
+            },
+            "component": components[0],
+        },
+        "components": components,
+        "vulnerabilities": vulnerabilities,
+    }
 
 
 STARTER_CUSTOM_RULES = {
@@ -1555,7 +1659,7 @@ def main():
         "badge-svg": badge_svg_report,
         "fix-plan": fix_plan_report,
     }
-    parser.add_argument("--format", choices=("json", "sarif", "sbom", *reporters), default="json")
+    parser.add_argument("--format", choices=("json", "sarif", "sbom", "cyclonedx", *reporters), default="json")
     args = parser.parse_args()
     if args.mcp_server:
         from mcp_server import serve_stdio
@@ -1637,6 +1741,8 @@ def main():
             report = sarif_report(result, args.directory or Path("."))
         elif args.format == "sbom":
             report = sbom_report(result)
+        elif args.format == "cyclonedx":
+            report = cyclonedx_report(result)
         else:
             report = result
         print(json.dumps(report, ensure_ascii=True))
