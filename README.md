@@ -1,4 +1,4 @@
-# Skill Audit Guard (`v3.1.0`)
+# Skill Audit Guard (`v3.2.0`)
 
 [한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [Interactive Research Lab](https://aioadaa.github.io/doflow-portfolio/research/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
@@ -8,7 +8,7 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 
 ---
 
-## Key Capabilities (`v3.1.0` · 47 Built-in Rules · 8 Output Formats)
+## Key Capabilities (`v3.2.0` · 47 Built-in Rules · 8 Output Formats · Native MCP Server)
 
 | Defense Layer | What It Detects / Provides |
 |---|---|
@@ -17,6 +17,7 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 | **Python AST & MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning, cross-server tool shadowing & nested `inputSchema`/`parameters` smuggling (`mcp-schema-smuggling`) · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
 | **Supply-Chain & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Git hook / shell profile persistence (`git-hook-persistence`) & unguarded `.extractall()` Zip-Slip (`archive-path-traversal`) · Local AI client MCP auto-discovery (`--discover-mcp`) · Starter policy generator (`--init-rules`) · Cryptographic SHA-256 anti-rug-pull lockfiles (`--write-lock` / `--verify-lock`) · Regression diffing (`--compare prev.json`) · Custom `--rules` · 8-way parallel `--github --recursive-skills` |
 | **8 Zero-Leak Output Formats** | `json` · `sarif` (2.1.0, GitHub Code Scanning) · `text` · `markdown` (OWASP LLM 2025 & CWE table) · `html` (offline CSP-hardened) · `github-comment` (sticky PR review comment) · `sbom` (`skill-audit-sbom/v1` capability inventory) · `badge-svg` (flat grade badge `A+`–`F`) |
+| **Native Zero-Dep MCP Server** | Run `skill-audit-guard --mcp-server` (or `skill-audit-guard-mcp`) to expose `audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, and `discover_local_mcp` directly to Claude Desktop, Claude Code, Cursor, and Antigravity over JSON-RPC 2.0 stdio with `0` external deps |
 
 ---
 
@@ -55,6 +56,22 @@ skill-audit-guard ./candidate --format badge-svg > security-badge.svg
 # 5. Auto-discover & audit all installed AI client MCP configs locally (Cursor/Claude/VS Code)
 skill-audit-guard --discover-mcp --format text
 skill-audit-guard --init-rules ./corp-policy.json
+
+# 6. Run as a zero-dependency MCP security server for Claude / Cursor / Antigravity
+skill-audit-guard --mcp-server
+```
+
+### Use Inside Claude Desktop / Cursor / Antigravity (`mcpServers`)
+
+```json
+{
+  "mcpServers": {
+    "skill-audit-guard": {
+      "command": "skill-audit-guard",
+      "args": ["--mcp-server"]
+    }
+  }
+}
 ```
 
 | Exit code | Meaning |

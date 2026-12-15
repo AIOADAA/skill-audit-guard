@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 authors = [{name = "Dohyeon Kim", email = "dohyeon2233@naver.com"}]
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["agent-skills", "mcp", "ai-security", "prompt-injection", "static-analysis", "sarif", "offline"]
+keywords = ["agent-skills", "mcp", "mcp-server", "ai-security", "prompt-injection", "static-analysis", "sarif", "offline"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
@@ -34,12 +34,13 @@ Changelog = "https://github.com/AIOADAA/skill-audit-guard/blob/main/CHANGELOG.md
 
 [project.scripts]
 skill-audit-guard = "skill_audit_guard:main"
+skill-audit-guard-mcp = "mcp_server:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8", "ruff>=0.8", "jsonschema>=4", "pre-commit>=4", "PyYAML>=6"]
 
 [tool.setuptools]
-py-modules = ["skill_audit_guard", "audit_policy", "git_scope"]
+py-modules = ["skill_audit_guard", "audit_policy", "git_scope", "mcp_server"]
 packages = ["analyzers"]
 
 [tool.setuptools.dynamic]

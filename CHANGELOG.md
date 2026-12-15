@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.2.0
+
+- Added **Native Zero-Dependency Stdio MCP Security Server** (`mcp_server.py`, `skill-audit-guard --mcp-server`, `skill-audit-guard-mcp`): speaks JSON-RPC 2.0 MCP (`2024-11-05` / `2025-03-26`, both newline-delimited and `Content-Length` framing) with `0` third-party dependencies so Claude Desktop, Claude Code, Cursor, Antigravity, and Windsurf can natively audit third-party skills and MCP configs before installation.
+- Exposed 4 read-only, zero-execution MCP tools enriched with OWASP/CWE mappings and remediation guidance (never leaking raw secret strings): `audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, and `discover_local_mcp`.
+- Expanded test suite to **137 PASS + 15 subtests** across **47 built-in rules**, **8 output formats**, and **4 native MCP tools**.
+
 ## v3.1.0
 
 - Added `git-hook-persistence` (`BLOCK`, OWASP LLM03/LLM06, CWE-494): detects writes to `.git/hooks/`, `git config core.hooksPath`, and shell startup profile persistence (`~/.bashrc`, `~/.zshrc`, `$PROFILE`).

@@ -20,7 +20,7 @@ from analyzers import mcp_scanner, python_ast, supply_chain
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "3.1.0"
+__version__ = "3.2.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -1439,6 +1439,7 @@ def main():
     parser.add_argument("--init-rules", type=Path, help="write a starter custom policy rules JSON file and exit")
     parser.add_argument("--discover-mcp", action="store_true", help="auto-discover and audit local AI client MCP config files offline")
     parser.add_argument("--discover-root", type=Path, help="optional directory root for --discover-mcp")
+    parser.add_argument("--mcp-server", action="store_true", help="run as a zero-dependency JSON-RPC 2.0 MCP stdio server")
     parser.add_argument("--compare", type=Path, help="compare findings and score delta against a previous JSON audit report")
     parser.add_argument("--write-lock", type=Path, help="write SHA-256 anti-rug-pull lockfile after a passing audit")
     parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
@@ -1454,12 +1455,15 @@ def main():
     }
     parser.add_argument("--format", choices=("json", "sarif", "sbom", *reporters), default="json")
     args = parser.parse_args()
+    if args.mcp_server:
+        from mcp_server import serve_stdio
+        return serve_stdio()
     if args.init_rules is not None:
         write_starter_rules(args.init_rules)
         print(f"Wrote starter custom ruleset to {args.init_rules}")
         return 0
     if args.github is None and args.directory is None and not args.discover_mcp:
-        parser.error("provide a local directory path, --github OWNER/REPO, or --discover-mcp")
+        parser.error("provide a local directory path, --github OWNER/REPO, --discover-mcp, or --mcp-server")
     if args.github is not None and args.git_diff is not None:
         parser.error("--github cannot be combined with --git-diff")
     try:

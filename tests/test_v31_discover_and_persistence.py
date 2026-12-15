@@ -87,7 +87,7 @@ def test_discover_mcp_audits_multiple_client_configs_via_cli(tmp_path):
 
 
 def test_init_rules_generates_loadable_starter_policy_and_version_3_1_0(tmp_path):
-    assert sag.__version__ == "3.1.0"
+    assert tuple(int(p) for p in sag.__version__.split(".")[:2]) >= (3, 1)
     assert len(sag.RULE_GUIDANCE) == 47
     policy = tmp_path / "starter-policy.json"
     proc = subprocess.run(

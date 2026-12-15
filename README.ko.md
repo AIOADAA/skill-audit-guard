@@ -1,4 +1,4 @@
-# Skill Audit Guard (`v3.1.0`)
+# Skill Audit Guard (`v3.2.0`)
 
 [English](README.md) · [브라우저 라이브 스캐너](https://aioadaa.github.io/doflow-portfolio/scanner/) · [인터랙티브 연구 랩](https://aioadaa.github.io/doflow-portfolio/research/) · [2026 기술 보고서 (영문)](docs/TECHNICAL_REPORT_2026.md) · [규칙 및 OWASP·CWE 매핑](docs/RULES.md)
 
@@ -8,13 +8,14 @@ Python 3.11+ 표준 라이브러리만 사용하며(외부 패키지 의존성 `
 
 ---
 
-## 핵심 기능 (`v3.1.0` · 내장 규칙 47종 · 리포터 8종)
+## 핵심 기능 (`v3.2.0` · 내장 규칙 47종 · 리포터 8종 · 네이티브 MCP 서버)
 
 - **다국어·스텔스 프롬프트 방어:** 한/영/일/중/스페인어 지시 우회·키 유출·무단 전송 탐지, 2줄 분할(Split-Line) 우회 창(마크다운 불릿 경계 오탐 방지), 비가시 유니코드 태그 블록(`U+E0000–U+E007F`)·BiDi 트로이 목마(`unicode-stealth`), 혼합 스크립트 키릴/그리스 유사문자 및 전각 라틴 우회(`homoglyph-spoofing`), 다중 줄 HTML 주석 인젝션(`hidden-comment-injection`).
 - **인코딩 밀반입·비콘 유출·YAML 프론트매터:** 코드 실행 없이 Base64를 오프라인 디코딩해 숨겨진 지시·명령을 잡는 `encoded-payload-smuggling`, 마크다운 이미지 제로클릭 유출 비콘 `markdown-link-exfil`, YAML 상단 `allowed-tools: Bash(*)` 와일드카드 권한 및 셸 메타문자 주입 `frontmatter-injection`.
 - **Python AST & MCP 공급망 보안:** Python AST 동적 실행 및 시크릿 외부 유출 오염 추적, MCP 도구 오염·크로스-서버 가로채기·중첩 `inputSchema` 스키마 밀반입(`mcp-schema-smuggling`), 버전 미고정 `npx -y`, 루트 마운트(`/`), 인라인 키, 비암호화 원격 `http://`/`ws://` 및 `0.0.0.0` 바인딩(`mcp-remote-transport`), JS/TS `execSync` 보간 및 `new Function` 차단.
 - **거버넌스 & 운영 기능:** PyPI/npm 1-edit 타이포스쿼팅·미검증 원격 `git+`/타르볼 의존성 차단(`dependency-typosquat`), `.git/hooks`·셸 프로필 영속화(`git-hook-persistence`) 및 Zip-Slip `.extractall()` 차단(`archive-path-traversal`), 로컬 AI 클라이언트 MCP 설정 자동 탐색(`--discover-mcp`), 정책 템플릿 생성(`--init-rules`), SHA-256 안티-러그풀 락파일(`--write-lock`/`--verify-lock`), 회귀 비교(`--compare prev.json`), 조직 커스텀 정책(`--rules`), 8병렬 공개 GitHub 모노레포 감사.
 - **8종 출력 형식:** `json` · `sarif` (2.1.0) · `text` · `markdown` · `html` (오프라인 단일 파일) · `github-comment` (PR 스티키 리뷰 코멘트) · `sbom` (`skill-audit-sbom/v1` 권한·역량 매니페스트) · `badge-svg` (`A+`~`F` 등급 SVG 배지).
+- **제로-의존성 네이티브 MCP 보안 서버 (`--mcp-server`):** 외부 라이브러리 없이 JSON-RPC 2.0 stdio MCP 서버로 동작하며, Claude Desktop · Claude Code · Cursor · Antigravity에서 설치 전 스킬/MCP 설정을 직접 감사하는 4개 도구(`audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, `discover_local_mcp`)를 제공합니다.
 
 ---
 
@@ -39,6 +40,9 @@ skill-audit-guard ./approved-skill --verify-lock ./approved-skill.lock.json
 skill-audit-guard ./candidate --format github-comment > pr-comment.md
 skill-audit-guard ./candidate --format sbom > skill.sbom.json
 skill-audit-guard ./candidate --format badge-svg > security-badge.svg
+
+# Claude / Cursor / Antigravity용 네이티브 MCP 보안 서버 실행
+skill-audit-guard --mcp-server
 ```
 
 | 종료 코드 | 의미 |
