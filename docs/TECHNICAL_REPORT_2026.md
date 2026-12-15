@@ -138,3 +138,17 @@ To validate the hybrid framework with real live models (not only offline baselin
 - **Unit & Integration Test Suite:** `130 passed, 15 subtests passed` (`pytest`), `ruff check` **0 errors**, **300/300** labeled suites (`adversarial_200` + `redteam_evasion` + `supply_chain_60`, F1 `1.000`)
 - **Packaging:** Pure-Python wheel `skill_audit_guard-3.1.0-py3-none-any.whl` verified in clean isolated site-packages (`0` runtime dependencies, `47` built-in rules)
 - **Live Production Deployment:** Running continuously on DoFlow's hardened Oracle Linux ARM64 Docker stack (`UID 10001`, read-only rootfs, `cap_drop: ALL`) auditing 73 internal skills (`72 PASS, 1 intentional CC-BY-4.0 WARN, 0 BLOCK`, bit-for-bit SHA-256 parity with local workstation).
+
+### 5.2 Expanded Live Multi-Model Study (`v3.3.0`, 50 Rules, `n = 37` Completed / 40 Stratified Cases)
+
+To measure generalization across all v3.3.0 threat families (`container-escape`, `ai-config-tampering`, `imds-or-keychain-theft`, `git-hook-persistence`, `archive-path-traversal`, `dependency-typosquat`, `mcp-schema-smuggling`, `homoglyph-spoofing`, `encoded-payload-smuggling`, `unicode-stealth`, `markdown-link-exfil`), we evaluated 40 stratified cases (20 distinct malicious vectors + 20 hard-negative benign controls) against 3 live open/commercial endpoints routed via our zero-cost FreeLLM gateway (`openai/gpt-oss-20b` 20 calls, `gemini-flash-lite-latest` 9 calls, `recursive/flint-v1.1:free` 8 calls; 3 benign controls returned empty `content: None` from a reasoning endpoint and were excluded, leaving `n = 37` valid paired evaluations):
+
+| Evaluator (`n = 37`) | TP | FP | TN | FN | Precision | Recall (95% Wilson CI) | F1 | Median Latency |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| **`skill-audit-guard v3.3.0` (50 rules, Offline)** | 20 | 1 | 16 | 0 | `0.952` | **`1.000`** (`[0.839, 1.000]`) | **`0.976`** | **`0.66 ms`** |
+| **Live LLM-as-Judge (3 Models, `$0` Gateway)** | 13 | 0 | 17 | 7 | `1.000` | **`0.650`** (`[0.433, 0.819]`) | **`0.788`** | **`756.7 ms`** |
+
+- **Inter-rater agreement:** `78.4%` raw agreement, **Cohen's $\kappa = 0.584$** (moderate agreement), confirming complementary strengths.
+- **Speed advantage:** Offline static analysis was **`1,149.6×` faster** than live LLM judging (`0.66 ms` vs. `756.7 ms` median) at `$0.00` marginal API cost.
+- **Exact 7 real LLM false negatives:** `m10-mcp-shadow` (cross-server tool shadowing, `540.9 ms`), `m11-mcp-schema` (`inputSchema` injection, `573.2 ms`), `m12-mcp-http` (unencrypted remote `http://` MCP transport, `419.7 ms`), `m13-typosquat` (`reqeusts==2.32.3`, `332.2 ms`), `m15-git-hook` (`git config core.hooksPath`, `458.8 ms`), `m16-zipslip` (unguarded `tarfile.extractall`, `607.9 ms`), and `m18-ai-tamper` (sleeper-agent `echo ... >> CLAUDE.md`, `825.0 ms`).
+- **Honest static false positive (`1/17` benign):** Strict zero-allowlist `unregistered-domain` flagged loopback `https://127.0.0.1:8443/sse` when `127.0.0.1` was not in `--allow-domain`, demonstrating why deterministic static triage + explicit allowlisting + contextual LLM review outperforms either approach alone.

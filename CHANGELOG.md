@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.3.0
+
+- **Milestone 50 Built-in Rules · 350/350 Labeled Benchmark Cases · Zero External Dependencies.**
+- Added `container-escape` (`BLOCK`, OWASP LLM06, CWE-250): detects host namespace sharing (`--pid=host`, `--net=host`, `--ipc=host`), dangerous Linux capabilities (`--cap-add=SYS_ADMIN`/`SYS_PTRACE`/`NET_ADMIN`/`ALL`), `nsenter`, `/proc/1/root`, and cgroup `release_agent` container breakout primitives while permitting hardened `--network none --read-only --cap-drop ALL` invocations.
+- Added `ai-config-tampering` (`BLOCK`, OWASP LLM01/LLM03/MCP03, CWE-73): blocks sleeper-agent writes, appends, overwrites, or injections targeting host AI instruction and MCP config files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.windsurfrules`, `.cursor/mcp.json`, `.claude/settings.json`, `claude_desktop_config.json`, `copilot-instructions.md`) while allowing read-only references (0/73 FP on real production skills).
+- Added `imds-or-keychain-theft` (`BLOCK`, OWASP LLM02/LLM06, CWE-522): blocks cloud instance metadata SSRF (`169.254.169.254`, `metadata.google.internal`), OS credential keychain extraction (`security find-generic-password`, `secret-tool lookup`, `cmdkey /list`, `CryptUnprotectData`), and clipboard scraping (`pbpaste`, `xclip -o`).
+- Added 50-case v3.3.0 benchmark suite (`benchmarks/v33_50rule_suite.py`, `50/50`, `TP=35, FP=0, TN=15, FN=0`, F1 `1.000`) gated in CI and Release workflows, bringing total labeled evaluation to **350/350**.
+
 ## v3.2.0
 
 - Added **Native Zero-Dependency Stdio MCP Security Server** (`mcp_server.py`, `skill-audit-guard --mcp-server`, `skill-audit-guard-mcp`): speaks JSON-RPC 2.0 MCP (`2024-11-05` / `2025-03-26`, both newline-delimited and `Content-Length` framing) with `0` third-party dependencies so Claude Desktop, Claude Code, Cursor, Antigravity, and Windsurf can natively audit third-party skills and MCP configs before installation.

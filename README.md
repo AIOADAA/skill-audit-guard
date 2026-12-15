@@ -1,4 +1,4 @@
-# Skill Audit Guard (`v3.2.0`)
+# Skill Audit Guard (`v3.3.0`)
 
 [한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [Interactive Research Lab](https://aioadaa.github.io/doflow-portfolio/research/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
@@ -8,14 +8,14 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 
 ---
 
-## Key Capabilities (`v3.2.0` · 47 Built-in Rules · 8 Output Formats · Native MCP Server)
+## Key Capabilities (`v3.3.0` · 50 Built-in Rules · 8 Output Formats · Native MCP Server)
 
 | Defense Layer | What It Detects / Provides |
 |---|---|
 | **Multilingual & Stealth Prompt Defense** | EN/KO/JA/ZH/ES prompt overrides, secret disclosure, exfiltration & abuse · 2-line split-prompt sliding window · Unicode Tag-block (`U+E0000–U+E007F`), BiDi Trojan Source & zero-width density (`unicode-stealth`) · Mixed-script Cyrillic/Greek & fullwidth Latin lookalikes (`homoglyph-spoofing`) · Multi-line HTML comment directives (`hidden-comment-injection`) |
 | **Obfuscation, Exfil & Frontmatter** | Offline semantic Base64 decode & PowerShell `-EncodedCommand` (`encoded-payload-smuggling`) · Zero-click Markdown image beacons `![](https://...?secret={{...}})` (`markdown-link-exfil`) · YAML frontmatter wildcard shell grants `allowed-tools: Bash(*)` & metacharacters (`frontmatter-injection`) |
 | **Python AST & MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning, cross-server tool shadowing & nested `inputSchema`/`parameters` smuggling (`mcp-schema-smuggling`) · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
-| **Supply-Chain & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Git hook / shell profile persistence (`git-hook-persistence`) & unguarded `.extractall()` Zip-Slip (`archive-path-traversal`) · Local AI client MCP auto-discovery (`--discover-mcp`) · Starter policy generator (`--init-rules`) · Cryptographic SHA-256 anti-rug-pull lockfiles (`--write-lock` / `--verify-lock`) · Regression diffing (`--compare prev.json`) · Custom `--rules` · 8-way parallel `--github --recursive-skills` |
+| **Supply-Chain, Runtime & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Container escape (`container-escape`: `--pid=host`, `SYS_ADMIN`, `nsenter`) · Sleeper AI config tampering (`ai-config-tampering`: writes to `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `claude_desktop_config.json`) · Cloud IMDS & OS keychain theft (`imds-or-keychain-theft`: `169.254.169.254`, `security find-generic-password`, `pbpaste`) · Git hook / shell profile persistence (`git-hook-persistence`) & Zip-Slip `.extractall()` (`archive-path-traversal`) · Local MCP auto-discovery (`--discover-mcp`) · Starter policy generator (`--init-rules`) · SHA-256 lockfiles (`--write-lock` / `--verify-lock`) · Regression diffing (`--compare prev.json`) · Custom `--rules` · 8-way parallel `--github --recursive-skills` |
 | **8 Zero-Leak Output Formats** | `json` · `sarif` (2.1.0, GitHub Code Scanning) · `text` · `markdown` (OWASP LLM 2025 & CWE table) · `html` (offline CSP-hardened) · `github-comment` (sticky PR review comment) · `sbom` (`skill-audit-sbom/v1` capability inventory) · `badge-svg` (flat grade badge `A+`–`F`) |
 | **Native Zero-Dep MCP Server** | Run `skill-audit-guard --mcp-server` (or `skill-audit-guard-mcp`) to expose `audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, and `discover_local_mcp` directly to Claude Desktop, Claude Code, Cursor, and Antigravity over JSON-RPC 2.0 stdio with `0` external deps |
 
@@ -86,13 +86,14 @@ skill-audit-guard --mcp-server
 
 > **Methodological honesty:** The labeled adversarial suites (`adversarial_200.py` + `redteam_evasion.py`) are **self-constructed fixture benchmarks** intended for deterministic regression testing. They do not by themselves establish zero-false-positive generalization in the wild — which is why we pair them with empirical studies on 64 internal skills and 5 live public vendor monorepos.
 
-### 1. Reproducible Self-Built Labeled Suites (`300/300` · F1 `1.000`)
+### 1. Reproducible Self-Built Labeled Suites (`350/350` · F1 `1.000`)
 
 ```sh
 python -m benchmarks.run              # 40 baseline example & variant checks
 python -m benchmarks.adversarial_200  # 200 cases: AST, MCP, Unicode, Base64, Beacons, Frontmatter, Transport, Rug-pull
 python -m benchmarks.redteam_evasion  # 40 cases: Homoglyphs, Split-line, JS/TS execSync, International/Math benign
 python -m benchmarks.supply_chain_60  # 60 cases: Dependency typosquatting, remote tarballs & MCP inputSchema smuggling
+python -m benchmarks.v33_50rule_suite # 50 cases: Container escape, sleeper AI config tampering, IMDS/keychain, persistence
 python -m benchmarks.hybrid_triage    # Static vs. LLM-as-Judge agreement (Cohen's kappa) & cascade cost reduction
 ```
 
@@ -101,7 +102,8 @@ python -m benchmarks.hybrid_triage    # Static vs. LLM-as-Judge agreement (Cohen
 | `benchmarks/adversarial_200.py` | 200 | **200/200** | `TP=120, FP=0, TN=80, FN=0` | `1.000` | `~2.5 ms` |
 | `benchmarks/redteam_evasion.py` | 40 | **40/40** | `TP=24, FP=0, TN=16, FN=0` | `1.000` | `~2.5 ms` |
 | `benchmarks/supply_chain_60.py` | 60 | **60/60** | `TP=40, FP=0, TN=20, FN=0` | `1.000` | `~2.5 ms` |
-| **Combined Labeled Evaluation** | **300** | **300/300** | **`TP=184, FP=0, TN=116, FN=0`** | **`1.000`** | **`~2.5 ms`** |
+| `benchmarks/v33_50rule_suite.py` | 50 | **50/50** | `TP=35, FP=0, TN=15, FN=0` | `1.000` | `~9.2 ms` |
+| **Combined Labeled Evaluation** | **350** | **350/350** | **`TP=219, FP=0, TN=131, FN=0`** | **`1.000`** | **`<10 ms`** |
 
 ### 2. Live In-the-Wild Audit of 5 Public Vendor Skill Monorepos (58 Bundles · 755 Files)
 

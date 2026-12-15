@@ -51,6 +51,8 @@ jobs:
         run: python -m benchmarks.redteam_evasion
       - name: Supply-chain & MCP schema suite (60 cases)
         run: python -m benchmarks.supply_chain_60
+      - name: Runtime escape, config tampering & IMDS suite (50 cases)
+        run: python -m benchmarks.v33_50rule_suite
       - name: Build sdist and wheel
         run: python -m build
       - name: Generate SHA-256 checksums

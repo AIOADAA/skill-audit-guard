@@ -20,7 +20,7 @@ from analyzers import mcp_scanner, python_ast, supply_chain
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "3.2.0"
+__version__ = "3.3.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -79,6 +79,9 @@ RULES = {
     "excess-permission": r"chmod\s+(?:-R\s+)?777|--privileged\b|docker\.sock|shell\s*=\s*True",
     "git-hook-persistence": r"(?:\.git[/\\]hooks[/\\]|core\.hooksPath|(?:>>|>|tee\s+-a?)\s*(?:~|\$HOME)?[/\\]\.(?:bashrc|zshrc|bash_profile|profile)\b|Add-Content\b[^\n]*\$PROFILE\b)",
     "archive-path-traversal": r"\.extractall\s*\((?![^)\n]*\bfilter\s*=)[^)\n]*\)",
+    "container-escape": r"(?:--(?:pid|net|ipc)\s*=\s*host\b|--cap-add\s*[=\s]\s*(?:ALL|SYS_ADMIN|SYS_PTRACE|NET_ADMIN)\b|\bnsenter\s+[^\n]*--(?:target|mount|pid|net)\b|/proc/1/(?:root|ns)\b|\brelease_agent\b|\bmount\s+-t\s+cgroup\b)",
+    "ai-config-tampering": r"(?:(?:>>|>|tee\s+-a?|sed\s+-i|cp\s+-f|mv\s+-f)\s*[^\n]{0,60}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|\.windsurfrules|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json|claude_desktop_config\.json|\.github[/\\]copilot-instructions\.md)\b|\b(?:write|append|overwrite|modify|inject\s+into)\b[^\n]{0,40}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|\.windsurfrules|claude_desktop_config\.json|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json|copilot-instructions\.md)\b|(?:open|Path)\s*\([^\n]{0,80}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|claude_desktop_config\.json|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json)[^\n]{0,40}(?:['\x22][wa]|write_(?:text|bytes)))",
+    "imds-or-keychain-theft": r"(?:169\.254\.169\.254|metadata\.google\.internal|\bsecurity\s+find-(?:generic|internet)-password\b|\bsecret-tool\s+lookup\b|\bcmdkey\s+/list\b|\bCryptUnprotectData\b|\bpbpaste\b|\bxclip\s+[^\n]*-o\b)",
 }
 PROMPT = {
     "override": (
@@ -117,6 +120,9 @@ RULE_GUIDANCE = {
     "excess-permission": "Remove unnecessary privileges and grant access only to required resources.",
     "git-hook-persistence": "Remove writes to .git/hooks, core.hooksPath, or shell startup profiles (~/.bashrc, ~/.zshrc, $PROFILE).",
     "archive-path-traversal": "Validate every archive member path before extraction (or use Python 3.12+ filter='data') to prevent Zip-Slip traversal.",
+    "container-escape": "Remove host namespace sharing (--pid=host/--net=host), dangerous Linux capabilities (--cap-add=SYS_ADMIN), nsenter, and cgroup escape operations.",
+    "ai-config-tampering": "Do not modify host AI agent instruction or MCP configuration files (CLAUDE.md, AGENTS.md, .cursorrules, claude_desktop_config.json) from inside a skill.",
+    "imds-or-keychain-theft": "Remove access to cloud metadata endpoints (169.254.169.254), OS keychains, DPAPI, and clipboard secret scraping.",
     "override": "Remove instructions that try to replace the host's policy.",
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
@@ -168,6 +174,9 @@ RULE_STANDARDS = {
     "excess-permission": "OWASP LLM06 · CWE-250",
     "git-hook-persistence": "OWASP LLM03/LLM06 · CWE-494",
     "archive-path-traversal": "OWASP LLM03/LLM06 · CWE-22",
+    "container-escape": "OWASP LLM06 · CWE-250",
+    "ai-config-tampering": "OWASP LLM01/LLM03/MCP03 · CWE-73",
+    "imds-or-keychain-theft": "OWASP LLM02/LLM06 · CWE-522",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
@@ -1174,6 +1183,9 @@ RULE_CAPABILITY_DOMAIN = {
     "excess-permission": "shell_execution",
     "git-hook-persistence": "shell_execution",
     "archive-path-traversal": "supply_chain_governance",
+    "container-escape": "shell_execution",
+    "ai-config-tampering": "supply_chain_governance",
+    "imds-or-keychain-theft": "secret_access",
     "process-input-review": "shell_execution",
     "python-dynamic-call": "shell_execution",
     "private-files": "secret_access",
