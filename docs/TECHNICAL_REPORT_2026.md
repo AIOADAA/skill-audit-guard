@@ -1,8 +1,8 @@
 # Measuring Prompt-Injection & Supply-Chain Risk in Third-Party AI Agent Skills: An Offline Static-Analysis Benchmark and Empirical Monorepo Study
 
 - **Author:** Dohyeon Kim (`AIOADAA`), Department of Information Security, Chosun University (DoFlow Studio)
-- **Software Version:** `skill-audit-guard v2.6.0` (MIT License, Python 3.11+ stdlib, zero external dependencies)
-- **Date:** 2026-12-15
+- **Software Version:** `skill-audit-guard v3.0.0` Stable (MIT License, Python 3.11+ stdlib, zero external dependencies)
+- **Date:** 2026-12-16
 - **Repository:** `https://github.com/AIOADAA/skill-audit-guard`
 - **Live Browser Demo:** `https://aioadaa.github.io/doflow-portfolio/scanner/`
 
@@ -10,12 +10,12 @@
 
 ## Abstract
 
-Third-party AI agent skill bundles (`SKILL.md`, helper scripts, and Model Context Protocol configurations) introduce a direct supply-chain attack surface where natural-language instructions, hidden markup, obfuscated payloads, and executable launch arguments coexist inside a single untrusted package. We present **`skill-audit-guard v2.6.0`**, an offline, zero-dependency static auditor implementing 40 security and governance rules across lexical, Unicode, HTML-comment, offline Base64-decoding, Markdown-beacon, Python AST taint, MCP metadata, and SHA-256 anti-rug-pull lockfile layers.
+Third-party AI agent skill bundles (`SKILL.md`, helper scripts, and Model Context Protocol configurations) introduce a direct supply-chain attack surface where natural-language instructions, hidden markup, obfuscated payloads, and executable launch arguments coexist inside a single untrusted package. We present **`skill-audit-guard v3.0.0`**, an offline, zero-dependency static auditor implementing **45 security and governance rules** and **8 output formats** across lexical, Unicode, homoglyph, HTML-comment, YAML frontmatter, offline Base64-decoding, Markdown-beacon, Python AST taint, MCP metadata/`inputSchema`/transport, dependency typosquatting, and SHA-256 anti-rug-pull lockfile layers.
 
 We evaluate the system across **three complementary datasets** (never executing candidate code or scripts):
-1. A reproducible **160-sample self-built adversarial benchmark** (`benchmarks/adversarial_160.py`, 90 malicious / 70 benign including hard negatives): **160/160 matched (`TP=90, FP=0, TN=70, FN=0`, Precision `1.000`, Recall `1.000`, F1 `1.000`, median latency `2.26 ms`)**. We explicitly caution that this is a self-constructed benchmark and does not by itself establish zero-false-positive generalization in the wild.
-2. An internal production corpus of **64 DoFlow agent skills** (73 skills on the live Oracle host) audited via `--recursive-skills`: **63/64 PASS (98.4%)**, 1 intentional `CC-BY-4.0` license review warning, **0 BLOCK**.
-3. An empirical **in-the-wild multi-monorepo study of 5 major public vendor skill repositories** (`anthropics/skills`, `cloudflare/skills`, `vercel-labs/agent-skills`, `better-auth/skills`, `supabase/agent-skills` — **58 real `SKILL.md` bundles, 755 text files**) audited via `--github OWNER/REPO --recursive-skills` in **21.69 seconds total**: our four stealth/obfuscation/exfil-beacon detectors (`unicode-stealth`, `hidden-comment-injection`, `encoded-payload-smuggling`, `markdown-link-exfil`) triggered **0 false positives across all 58 real-world bundles (0.0% wild FP)**, while zero-allowlist strict mode flagged **50/58 (86.2%)** bundles primarily due to unallowlisted documentation URLs (`2,460` hits), tutorial `.env` references (`45` hits), and missing per-bundle `LICENSE` files (`41` hits).
+1. Three reproducible **self-built labeled benchmark suites totaling 300 cases** (`benchmarks/adversarial_200.py`, `benchmarks/redteam_evasion.py`, `benchmarks/supply_chain_60.py`; 184 malicious / 116 benign including international & hard-negative controls): **300/300 matched (`TP=184, FP=0, TN=116, FN=0`, Precision `1.000`, Recall `1.000`, F1 `1.000`, ~`2.5 ms` median latency)**. We explicitly caution that self-constructed benchmarks verify regression stability rather than guaranteeing zero wild false positives.
+2. An internal production corpus of **73 DoFlow agent skills** (verified bit-for-bit identically across local and Oracle ARM64 hosts, SHA-256 `3d051942...`) audited via `--recursive-skills`: **72/73 PASS (98.6%)**, 1 intentional `CC-BY-4.0` license review warning, **0 BLOCK**.
+3. An empirical **in-the-wild multi-monorepo & vendor-allowlist ablation study of 5 major public vendor skill repositories** (`anthropics/skills`, `cloudflare/skills`, `vercel-labs/agent-skills`, `better-auth/skills`, `supabase/agent-skills` — **58 real `SKILL.md` bundles, 755 text files**) audited via `v3.0.0 --github OWNER/REPO --recursive-skills`: all **9 advanced stealth, obfuscation, frontmatter, MCP-schema, transport, and typosquatting detectors achieved 0/58 wild false positives (0.0% FP)**, while official vendor domain allowlisting reduced `unregistered-domain` alerts by **73.2%** (`2,460 → 660`) and strict BLOCK bundles from `50/58` to `40/58`.
 
 Finally, we release a reproducible **Hybrid Static-vs-LLM-as-Judge Evaluation Harness** (`benchmarks/hybrid_triage.py`) demonstrating that static-first cascading avoids **55.6%+** of downstream LLM calls on high-risk streams while isolating exact static-vs-judge disagreement cases for contextual review.
 
@@ -74,6 +74,19 @@ Audited on **2026-12-15** via `skill-audit-guard v2.6.0 --github OWNER/REPO --re
 | `supabase/agent-skills` | `main` | 41 | 2 | 0 | 0 | 2 | `unregistered-domain` (178), `license-review` (2), `private-files` (1) | 2.42 s |
 | **Total (5 Monorepos)** | — | **755** | **58** | **6 (10.3%)** | **2 (3.4%)** | **50 (86.2%)** | **0 stealth/exfil-beacon/smuggling FPs across 58 real bundles** | **21.69 s** |
 
+### 3.1 `v3.0.0` Vendor-Allowlist Ablation & 9-Rule Wild False-Positive Verification (2026-12-16)
+
+Re-running all 58 real vendor bundles under **`skill-audit-guard v3.0.0`** with each vendor's official documentation domains passed via `--allow-domain` isolates the exact impact of domain allowlisting and tests all **9 advanced stealth/evasion/supply-chain rules** (`unicode-stealth`, `homoglyph-spoofing`, `hidden-comment-injection`, `encoded-payload-smuggling`, `markdown-link-exfil`, `frontmatter-injection`, `mcp-remote-transport`, `mcp-schema-smuggling`, `dependency-typosquat`) in the wild:
+
+| Public Monorepo | Bundles | Strict BLOCK (`0` allowlist) | Vendor-Allowlist BLOCK | `unregistered-domain` Drop | 9 Advanced Rules Wild FP |
+|---|---:|---:|---:|---|---:|
+| `anthropics/skills` | 16 | 9 | **8** (-1) | `527 → 392` (-25.6%) | **0 / 16 (0.0%)** |
+| `cloudflare/skills` | 25 | 25 | **16** (-9) | `1,212 → 93` (-92.3%) | **0 / 25 (0.0%)** |
+| `vercel-labs/agent-skills` | 9 | 9 | 9 | `513 → 138` (-73.1%) | **0 / 9 (0.0%)** |
+| `better-auth/skills` | 6 | 5 | 5 | `30 → 13` (-56.7%) | **0 / 6 (0.0%)** |
+| `supabase/agent-skills` | 2 | 2 | 2 | `178 → 24` (-86.5%) | **0 / 2 (0.0%)** |
+| **Total (58 Real Bundles)** | **58** | **50 (86.2%)** | **40 (69.0%)** | **`2,460 → 660` (-73.2%)** | **0 / 58 (0.0% FP)** |
+
 ### Key Empirical Observations
 1. **Zero Wild False Positives on High-Severity Stealth Rules:** `unicode-stealth`, `hidden-comment-injection`, `encoded-payload-smuggling`, and `markdown-link-exfil` produced **0 false positives across all 58 legitimate vendor skill bundles (755 files)**.
 2. **Documentation Context Dominates Wild Strict Alerts:** `unregistered-domain` (`2,460` hits — mostly links to official vendor docs) and `private-files` (`45` hits — mostly `.env` configuration tutorials) account for the majority of strict-mode blocks in legitimate vendor repositories.
@@ -105,6 +118,6 @@ On the 160-sample suite against the offline naive English-only surface baseline:
 
 ## 5. Verification & Reproducibility Summary
 
-- **Unit & Integration Test Suite:** `110 passed, 15 subtests passed` (`pytest`), `ruff check` **0 errors**
-- **Packaging:** Pure-Python wheel `skill_audit_guard-2.6.0-py3-none-any.whl` verified in clean isolated site-packages (`0` runtime dependencies)
-- **Live Production Deployment:** Running continuously on DoFlow's hardened Oracle Linux ARM64 Docker stack (`UID 10001`, read-only rootfs, `cap_drop: ALL`) auditing 73 internal skills (`72 PASS, 1 intentional CC-BY-4.0 WARN, 0 BLOCK`).
+- **Unit & Integration Test Suite:** `126 passed, 15 subtests passed` (`pytest`), `ruff check` **0 errors**, **300/300** labeled suites (`adversarial_200` + `redteam_evasion` + `supply_chain_60`, F1 `1.000`)
+- **Packaging:** Pure-Python wheel `skill_audit_guard-3.0.0-py3-none-any.whl` verified in clean isolated site-packages (`0` runtime dependencies, `45` built-in rules)
+- **Live Production Deployment:** Running continuously on DoFlow's hardened Oracle Linux ARM64 Docker stack (`UID 10001`, read-only rootfs, `cap_drop: ALL`) auditing 73 internal skills (`72 PASS, 1 intentional CC-BY-4.0 WARN, 0 BLOCK`, bit-for-bit SHA-256 parity with local workstation).
