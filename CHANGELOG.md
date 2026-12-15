@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.9.0
+
+- Added `--format sbom` (`sbom_report`) emitting a zero-leak `skill-audit-sbom/v1` JSON capability and OWASP/CWE standards inventory (`prompt_integrity`, `obfuscation_evasion`, `shell_execution`, `secret_access`, `network_egress`, `mcp_security`, `supply_chain_governance`) with letter grade (`A+`–`F`).
+- Added `--format badge-svg` (`badge_svg_report`) generating a self-contained, accessible flat SVG security grade badge (`skill-audit-guard | A+ · PASS` / `F · BLOCK`) for direct README embedding.
+- Overhauled `README.md` and `README.ko.md` with v2.9.0 CLI guides, 240/240 labeled evaluation summary, 5 live public vendor monorepo empirical audit table (58 bundles, 755 files), and updated GitHub Actions v2.9.0 workflow examples.
+
 ## v2.8.0
 
 - Added `homoglyph-spoofing` (`BLOCK`, OWASP LLM01/LLM03, CWE-1007) with mixed-script Cyrillic/Greek confusable detection and fullwidth Latin obfuscation folding prior to prompt/source rule matching — while preserving zero false positives on pure Russian, Greek, math symbols, and CJK prose.

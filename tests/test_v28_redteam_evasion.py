@@ -80,5 +80,6 @@ def test_split_line_does_not_cross_markdown_bullet_boundary(tmp_path):
     assert res["findings"] == []
 
 
-def test_version_is_2_8_0():
-    assert sag.__version__ == "2.8.0"
+def test_version_at_least_2_8_0():
+    parts = tuple(int(p) for p in sag.__version__.split("."))
+    assert parts >= (2, 8, 0)

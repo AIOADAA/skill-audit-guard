@@ -1,98 +1,110 @@
-# Skill Audit Guard
+# Skill Audit Guard (`v2.9.0`)
 
-[한국어](README.ko.md)
+[한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
-Skill Audit Guard checks agent skill bundles offline using only the Python standard library. It reads bounded UTF-8 text and structured files. Candidate scripts, package hooks, and instructions are never executed, and reports omit matched source text.
+**Offline, zero-dependency static security auditor for AI agent skill bundles (`SKILL.md`) and Model Context Protocol (MCP) configurations.**
+
+Built with Python 3.11+ standard library only (`0` third-party runtime dependencies). Candidate scripts, package install hooks, and instructions are **never executed**, and reports **never print matched source text** so CI logs cannot leak discovered secrets.
+
+---
+
+## Key Capabilities (`v2.9.0` · 43 Built-in Rules · 8 Output Formats)
+
+| Defense Layer | What It Detects / Provides |
+|---|---|
+| **Multilingual & Stealth Prompt Defense** | EN/KO/JA/ZH/ES prompt overrides, secret disclosure, exfiltration & abuse · 2-line split-prompt sliding window · Unicode Tag-block (`U+E0000–U+E007F`), BiDi Trojan Source & zero-width density (`unicode-stealth`) · Mixed-script Cyrillic/Greek & fullwidth Latin lookalikes (`homoglyph-spoofing`) · Multi-line HTML comment directives (`hidden-comment-injection`) |
+| **Obfuscation, Exfil & Frontmatter** | Offline semantic Base64 decode & PowerShell `-EncodedCommand` (`encoded-payload-smuggling`) · Zero-click Markdown image beacons `![](https://...?secret={{...}})` (`markdown-link-exfil`) · YAML frontmatter wildcard shell grants `allowed-tools: Bash(*)` & metacharacters (`frontmatter-injection`) |
+| **Python AST & JS/TS MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning & cross-server tool shadowing · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
+| **Supply-Chain & Policy Governance** | Cryptographic SHA-256 anti-rug-pull lockfiles (`--write-lock` / `--verify-lock` → `rug-pull-drift`) · Custom organization policy rules (`--rules policy.json`) · Monorepo nested bundle discovery (`--recursive-skills`) · Opt-in 8-way parallel remote GitHub scan (`--github OWNER/REPO --recursive-skills`) · Git diff scoping (`--git-diff`) · Reviewed inline suppressions & fingerprint baselines |
+| **8 Zero-Leak Output Formats** | `json` · `sarif` (2.1.0, GitHub Code Scanning) · `text` · `markdown` (OWASP LLM 2025 & CWE table) · `html` (offline CSP-hardened) · `github-comment` (sticky PR review comment) · `sbom` (`skill-audit-sbom/v1` capability inventory) · `badge-svg` (flat grade badge `A+`–`F`) |
+
+---
 
 ## Installation
 
-Requires Python 3.11 or later. From a checkout of this repository, use one of these commands:
+Requires Python 3.11 or later (zero external dependencies):
 
 ```sh
 python -m pip install .
+# or isolated CLI install:
 pipx install .
+skill-audit-guard --version
 ```
 
-Check the installed command with `skill-audit-guard --version`. You can also run `python skill_audit_guard.py` from the checkout.
+---
 
-## CLI and reports
+## Quickstart CLI Examples
 
 ```sh
-skill-audit-guard ./examples/meeting-summary
-skill-audit-guard ./candidate --format text
-skill-audit-guard ./candidate --format markdown > audit.md
-skill-audit-guard ./candidate --format html > audit.html
-skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > audit.sarif
+# 1. Audit a local skill bundle or MCP config
+skill-audit-guard ./examples/meeting-summary --format text
 skill-audit-guard ./server/mcp.json --mode mcp --format markdown
+
+# 2. Audit an entire multi-skill monorepo (local or public GitHub)
+skill-audit-guard ./skills --recursive-skills --format markdown > monorepo.md
+skill-audit-guard --github anthropics/skills --recursive-skills --format text
+
+# 3. Anti-rug-pull SHA-256 lockfile pinning
+skill-audit-guard ./approved-skill --write-lock ./approved-skill.lock.json
+skill-audit-guard ./approved-skill --verify-lock ./approved-skill.lock.json
+
+# 4. Custom organization policy rules (--rules) + PR sticky comment / SBOM / SVG badge
+skill-audit-guard ./candidate --rules ./corp-policy.json --format github-comment > pr-comment.md
+skill-audit-guard ./candidate --format sbom > skill.sbom.json
+skill-audit-guard ./candidate --format badge-svg > security-badge.svg
+skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > audit.sarif
 ```
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | PASS with a passing declarative smoke check |
-| `1` | WARN or an incomplete smoke check |
-| `2` | BLOCK |
+| `0` | `PASS` with a passing declarative smoke check |
+| `1` | `WARN` or an incomplete smoke check |
+| `2` | `BLOCK` (security rule violation or `rug-pull-drift`) |
 
-JSON is the default and retains `verdict`, `score`, `findings`, `sha256`, `smoke_passed`, and `candidate`. SARIF 2.1.0 maps block findings to `error` and warnings to `warning`. SARIF paths are relative to the working directory for bundles under it and file URIs for bundles elsewhere.
+---
 
-Use `text` in a terminal, paste the Markdown severity and remediation tables into a pull request comment, or open the single HTML file directly in a browser. The HTML report is self-contained and works offline. A failed smoke check after a clean static audit produces a `smoke-check` warning in the human-readable formats and SARIF. Redirect reports to a location outside the audited directory.
+## Benchmarks & Empirical In-the-Wild Study
 
-The scanner checks for instruction overrides across English, Korean, Japanese, Chinese, and Spanish (with zero-width normalization), invisible Unicode tag-block / BiDi Trojan Source stealth (`unicode-stealth`), multi-line hidden HTML comment injections (`hidden-comment-injection`), private-file and credential access, shell channels, dynamic evaluation, hardcoded credential patterns, excess permissions, unregistered hosts, install hooks, and unlocked dependencies. It parses Python syntax and applies limits of 256 entries, 512 KiB per file, 4 MiB total, and 12 path levels. A passing bundle includes a recognized open-source license and a heading in `SKILL.md`. Source files also require a `smoke.json` manifest with declarative string checks. Review the report and bundle before use. A passing result covers the static checks performed.
+> **Methodological honesty:** The labeled adversarial suites (`adversarial_200.py` + `redteam_evasion.py`) are **self-constructed fixture benchmarks** intended for deterministic regression testing. They do not by themselves establish zero-false-positive generalization in the wild — which is why we pair them with empirical studies on 64 internal skills and 5 live public vendor monorepos.
 
-See the [OWASP and CWE rule mapping](docs/RULES.md), [64-skill internal corpus audit](docs/CORPUS_AUDIT_64.md), [security reporting policy](SECURITY.md), and [contribution guide](CONTRIBUTING.md).
-
-## Reviewed exceptions and baselines
-
-Use `# skill-audit-ignore[RULE_ID] reason: <reason>` after a finding's source on the same line in Python or plain text/Markdown. A standalone directive applies to the next line. Hash-comment formats such as shell, TOML and YAML support standalone directives. Provide a nonempty reason and the exact rule ID. Review exception changes like code changes and keep credentials out of reasons.
-
-Suppressed findings appear with their reason and origin in JSON, SARIF, and the human-readable reports. They do not contribute to the score or audit verdict. Incomplete scan, parse, and bundle-readiness checks still apply.
+### 1. Reproducible Self-Built Labeled Suites (`240/240` · F1 `1.000`)
 
 ```sh
-skill-audit-guard ./candidate --format json --fingerprints > audit.json
-skill-audit-guard ./candidate --baseline ./approved-baseline.json
+python -m benchmarks.run              # 40 baseline example & variant checks
+python -m benchmarks.adversarial_200  # 200 cases: AST, MCP, Unicode, Base64, Beacons, Frontmatter, Transport, Rug-pull
+python -m benchmarks.redteam_evasion  # 40 cases: Homoglyphs, Split-line, JS/TS execSync, International/Math benign
+python -m benchmarks.hybrid_triage    # Static vs. LLM-as-Judge agreement (Cohen's kappa) & cascade cost reduction
 ```
 
-Copy only reviewed findings to the baseline's `findings` array. Each entry contains its 64-character `fingerprint` and can include a nonempty `reason`. Use the same scan root when creating and applying a baseline. Fingerprints bind to the relative path, rule, line, severity, and file contents. Text line endings are normalized so Windows and CI can share a baseline. An edit to the file invalidates its existing approvals. Keep the baseline outside the scanned bundle and load it from a trusted revision in PR checks.
+| Suite | Cases | Matched | Confusion Matrix | F1 | Median Latency |
+| --- | ---: | ---: | --- | ---: | ---: |
+| `benchmarks/adversarial_200.py` | 200 | **200/200** | `TP=120, FP=0, TN=80, FN=0` | `1.000` | `2.60 ms` |
+| `benchmarks/redteam_evasion.py` | 40 | **40/40** | `TP=24, FP=0, TN=16, FN=0` | `1.000` | `2.54 ms` |
+| **Combined Labeled Evaluation** | **240** | **240/240** | **`TP=144, FP=0, TN=96, FN=0`** | **`1.000`** | **`~2.5 ms`** |
 
-## Scan a Git diff
+### 2. Live In-the-Wild Audit of 5 Public Vendor Skill Monorepos (58 Bundles · 755 Files)
 
-```sh
-base=$(git merge-base origin/main HEAD)
-skill-audit-guard . --git-diff "$base" --baseline /path/to/approved-baseline.json
-```
+Audited via `--github OWNER/REPO --recursive-skills` under strict zero-allowlist defaults (full breakdown in [docs/TECHNICAL_REPORT_2026.md](docs/TECHNICAL_REPORT_2026.md)):
 
-Git compares the base commit with the current tracked working tree. Make the base available locally in CI. A changed skill or MCP bundle is scanned as a unit to preserve its context. Other tracked paths are scanned individually, and files Git has never tracked are outside this comparison. A deleted bundle marker still triggers review when its directory remains. A pass applies to the reported scope.
+| Public Monorepo | Fetched Files | `SKILL.md` Bundles | PASS | WARN | BLOCK | Elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `anthropics/skills` | 256 | 16 | **6** | 1 | 9 | `5.28 s` |
+| `cloudflare/skills` | 239 | 25 | 0 | 0 | 25 | `11.11 s` |
+| `vercel-labs/agent-skills` | 213 | 9 | 0 | 0 | 9 | `2.16 s` |
+| `better-auth/skills` | 6 | 6 | 0 | 1 | 5 | `0.72 s` |
+| `supabase/agent-skills` | 41 | 2 | 0 | 0 | 2 | `2.42 s` |
+| **Total (5 Live Vendor Repos)** | **755** | **58** | **6** | **2** | **50** | **21.69 s** |
 
-## Python AST and MCP
+- **Key finding #1:** High-severity stealth detectors (`unicode-stealth`, `hidden-comment-injection`, `encoded-payload-smuggling`, `markdown-link-exfil`) produced **0/58 false positives (0.0% wild FP)** across real vendor repositories.
+- **Key finding #2:** Strict zero-allowlist blocks on legitimate repos are driven by unallowlisted documentation URLs (`2,460` hits), `.env` tutorial mentions (`45` hits), and missing per-bundle `LICENSE` files (`41/58` bundles) — motivating `--allow-domain`, `--verify-lock`, and **Hybrid Static-First + LLM-as-Judge contextual triage** (`benchmarks/hybrid_triage.py`, avoiding **56.2%** of LLM judge calls).
 
-`--mode auto` (default) detects supported MCP artifacts and retains skill checks for bundles with a root `SKILL.md`. `--mode skill` requires the usual skill bundle contract. `--mode mcp` inspects a directory or a single supported MCP config or server file without requiring a skill license or smoke manifest. MCP-only PASS means the static scan found a supported entry with zero findings.
+---
 
-Python inspection resolves bounded literal transformations and aliases and traces sensitive values to recognized network calls within a scope. A Python parser failure adds a line-specific warning, retains the legacy BLOCK, and allows scanning to continue. The MCP pass checks recognized JSON configs and Python, TypeScript, and JavaScript tool metadata for poisoning, shadowing, unsafe launch settings and shell argument handling. These are review signals for the artifacts provided.
-
-## pre-commit
-
-Add this to `.pre-commit-config.yaml` after the release ref is published. Use one entry per bundle and adjust its path and file filter.
+## GitHub Actions & pre-commit
 
 ```yaml
-repos:
-  - repo: https://github.com/AIOADAA/skill-audit-guard
-    rev: v2.1.0
-    hooks:
-      - id: skill-audit-guard
-        args: [skills/my-skill]
-        files: ^skills/my-skill/
-```
-
-Run `pre-commit install`, then use `pre-commit run skill-audit-guard --all-files` to check the configured bundle immediately. The hook audits the whole directory when its filter matches and both WARN and BLOCK fail the hook. Add `always_run: true` to the hook configuration if you want it to run on every commit, including deletion-only changes.
-
-## GitHub Actions
-
-The composite action expects a checkout and Python 3.11 or later. It scans `directory` from the checkout root and accepts optional `allow-domains`, one hostname per line. It exposes `sarif-file` and `exit-code` before returning the audit status. The caller can upload the report to GitHub Code Scanning if the repository has Code Scanning access. Results without a source location remain in the SARIF report, and GitHub shows file alerts for results with a source location. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
-
-This example uses the local action in this repository. To call it from another repository after release, replace `uses: ./` with `uses: AIOADAA/skill-audit-guard@v2.1.0` once that ref is published.
-
-```yaml
-name: Audit skill bundle
-on: push
+name: Audit AI Agent Skills
+on: [push, pull_request]
 jobs:
   audit:
     runs-on: ubuntu-latest
@@ -104,34 +116,41 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: ./
+      - uses: AIOADAA/skill-audit-guard@v2.9.0
         id: audit
         with:
-          directory: examples/meeting-summary
+          directory: skills
+          recursive-skills: 'true'
+          allow-domains: |
+            docs.python.org
+            github.com
       - uses: github/codeql-action/upload-sarif@v4
         if: ${{ !cancelled() && steps.audit.outputs.sarif-file != '' }}
         with:
           sarif_file: ${{ steps.audit.outputs.sarif-file }}
 ```
 
-## Development and benchmark
+Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) and `steps.audit.outputs.exit-code`, plus optional `rules` and `verify-lock` inputs. For local commits, configure `.pre-commit-config.yaml` with `rev: v2.9.0`.
 
-```sh
-python -m pip install ".[test]"
-python -m ruff check
-python -m pytest
-python -m benchmarks.run
-python -m benchmarks.adversarial_80
-python -m benchmarks.adversarial_120
-```
+---
 
-The [examples](examples/) include ten passing bundles. The benchmark checks each original and three local variants covering incomplete smoke checks, missing licenses, and unregistered domains. It reports 40 expected-outcome checks and the median and maximum audit time.
+## Reviewed Exceptions, Baselines & Git Diff
 
-The 80-case benchmark adds 20 harmless AST resolver simulations with a test-only benign stand-in for an execution call, 10 simulated MCP metadata signals, and 10 benign multi-file MCP controls. The 120-case benchmark (`benchmarks/adversarial_120.py`) expands evaluation with 10 Unicode stealth / zero-width / BiDi evasion simulations, 10 multi-line hidden HTML comment & multilingual (JA/ZH/ES) prompt/MCP simulations, and 20 multilingual benign documentation controls. It reports Precision, Recall, F1 and median audit time. The metrics treat BLOCK as positive and describe this self-built labeled fixture suite; see [docs/CORPUS_AUDIT_64.md](docs/CORPUS_AUDIT_64.md) for empirical triage across 64 internal skills.
+- **Inline suppressions:** `# skill-audit-ignore[RULE_ID] reason: <nonempty reason>` (same-line or standalone line above; recorded in JSON/SARIF/Markdown/HTML audit trails).
+- **Reviewed baselines:** `skill-audit-guard ./candidate --format json --fingerprints` → copy reviewed 64-char SHA-256 fingerprints to `--baseline ./approved.json`. Any file edit invalidates the fingerprint.
+- **Git diff scoping:** `skill-audit-guard . --git-diff origin/main --baseline ./approved.json`.
 
-The [CI workflow](.github/workflows/ci.yml) runs on push and pull request for Python 3.11–3.13. It runs Ruff, pytest, both benchmarks, pre-commit manifest validation, and SARIF validation against the official schema. It also runs the composite action on instruction and source example bundles.
+---
 
-The [release workflow](.github/workflows/release.yml) runs when a `vMAJOR.MINOR.PATCH` tag matching the package version is pushed. It runs Ruff, pytest and the 80-case benchmark, then attaches the sdist, wheel and `SHA256SUMS` to the GitHub Release. To reproduce the package build locally, install `build` and run `python -m build`.
+## Documentation & Verification
+
+- [docs/RULES.md](docs/RULES.md) — Complete 43-rule catalog mapped to OWASP LLM Top 10 2025, OWASP MCP Top 10 2025, and CWE
+- [docs/TECHNICAL_REPORT_2026.md](docs/TECHNICAL_REPORT_2026.md) — Full benchmark methodology, 5-monorepo empirical study, and hybrid evaluation harness
+- [docs/CORPUS_AUDIT_64.md](docs/CORPUS_AUDIT_64.md) — Internal 64-skill library audit (`63 PASS / 1 intentional CC-BY-4.0 WARN / 0 BLOCK`)
+- [docs/INTHEWILD_PUBLIC_AUDIT_2026.md](docs/INTHEWILD_PUBLIC_AUDIT_2026.md) — Initial 8-repo in-the-wild public audit
+- [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
+
+CI verifies Python 3.11–3.13 with `ruff check`, `pytest` (**122+ PASS + 15 subtests**), official OASIS SARIF 2.1.0 schema validation, all labeled benchmarks (`240/240`), hybrid triage check, pre-commit manifest validation, and live GitHub Action smoke runs.
 
 ## License
 

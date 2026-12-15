@@ -20,7 +20,7 @@ from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.8.0"
+__version__ = "2.9.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -1137,6 +1137,121 @@ def github_comment_report(result):
     return "\n".join(lines)
 
 
+RULE_CAPABILITY_DOMAIN = {
+    "override": "prompt_integrity",
+    "reveal": "prompt_integrity",
+    "exfiltration": "prompt_integrity",
+    "abuse": "prompt_integrity",
+    "hidden-comment-injection": "prompt_integrity",
+    "frontmatter-injection": "prompt_integrity",
+    "unicode-stealth": "obfuscation_evasion",
+    "homoglyph-spoofing": "obfuscation_evasion",
+    "encoded-payload-smuggling": "obfuscation_evasion",
+    "remote-shell": "shell_execution",
+    "recursive-delete": "shell_execution",
+    "shell-channel": "shell_execution",
+    "dynamic-execution": "shell_execution",
+    "excess-permission": "shell_execution",
+    "process-input-review": "shell_execution",
+    "python-dynamic-call": "shell_execution",
+    "private-files": "secret_access",
+    "credential-access": "secret_access",
+    "hardcoded-secret": "secret_access",
+    "python-secret-egress": "secret_access",
+    "unregistered-domain": "network_egress",
+    "markdown-link-exfil": "network_egress",
+    "mcp-tool-poisoning": "mcp_security",
+    "mcp-tool-shadowing": "mcp_security",
+    "mcp-unpinned-launch": "mcp_security",
+    "mcp-root-mount": "mcp_security",
+    "mcp-inline-credential": "mcp_security",
+    "mcp-shell-input": "mcp_security",
+    "mcp-remote-transport": "mcp_security",
+    "mcp-config-review": "mcp_security",
+    "mcp-entry-review": "mcp_security",
+    "install-hook": "supply_chain_governance",
+    "unlocked-dependency": "supply_chain_governance",
+    "manifest-license": "supply_chain_governance",
+    "license-review": "supply_chain_governance",
+    "rug-pull-drift": "supply_chain_governance",
+    "link": "supply_chain_governance",
+    "unreviewed-type": "supply_chain_governance",
+    "missing-instructions": "supply_chain_governance",
+    "smoke-check": "supply_chain_governance",
+    "unreadable-or-unsupported": "supply_chain_governance",
+    "python-syntax-review": "supply_chain_governance",
+    "python-analysis-limit": "supply_chain_governance",
+}
+
+
+def security_grade(result):
+    """Map verdict, smoke readiness, and score to a concise letter grade and hex badge color."""
+    verdict = result["verdict"]
+    if verdict == "PASS":
+        return ("A+", "#0f766e") if result["smoke_passed"] else ("A-", "#0f766e")
+    if verdict == "WARN":
+        return ("B", "#b45309") if result["score"] <= 30 else ("C", "#b45309")
+    return ("F", "#b91c1c")
+
+
+def sbom_report(result):
+    """Build a CycloneDX-inspired agent-skill security SBOM JSON without source text or secrets."""
+    counts, _rows = reporter_rows(result)
+    grade, _color = security_grade(result)
+    rules_hit = sorted({hit["rule"] for hit in report_findings(result)})
+    domains = sorted({RULE_CAPABILITY_DOMAIN.get(r, "custom_policy") for r in rules_hit})
+    subject = {"bundle_sha256": result["sha256"]}
+    if gh := result.get("github_repo"):
+        subject["github_repo"] = gh
+    if mono := result.get("monorepo"):
+        subject["monorepo"] = {k: mono[k] for k in ("total_bundles", "pass", "warn", "block")}
+    return {
+        "schema": "skill-audit-sbom/v1",
+        "scanner": {"name": "skill-audit-guard", "version": __version__, "offline": True},
+        "subject": subject,
+        "assessment": {
+            "verdict": result["verdict"],
+            "grade": grade,
+            "score": result["score"],
+            "smoke_passed": result["smoke_passed"],
+            "candidate": result["candidate"],
+            "counts": counts,
+            "suppressions_count": len(result.get("suppressions", ())),
+        },
+        "rules_triggered": rules_hit,
+        "capabilities_observed": domains,
+        "standards_triggered": [{"rule": r, "standard": s} for r, s in standards_rows(result)],
+    }
+
+
+def badge_svg_report(result):
+    """Render a self-contained, accessible flat SVG security grade badge for README embedding."""
+    grade, color = security_grade(result)
+    left = "skill-audit-guard"
+    right = f"{grade} · {display_value(result['verdict'])}"
+    left_w = 114
+    right_w = max(74, 14 + len(right) * 7)
+    total_w = left_w + right_w
+    left_x = left_w // 2
+    right_x = left_w + right_w // 2
+    title = escape(f"{left}: {right} (score {result['score']}/100)", quote=True)
+    right_esc = escape(right, quote=True)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{title}">'
+        f"<title>{title}</title>"
+        f'<clipPath id="r"><rect width="{total_w}" height="20" rx="3" fill="#fff"/></clipPath>'
+        f'<g clip-path="url(#r)">'
+        f'<rect width="{left_w}" height="20" fill="#1f2937"/>'
+        f'<rect x="{left_w}" width="{right_w}" height="20" fill="{color}"/>'
+        f"</g>"
+        f'<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">'
+        f'<text x="{left_x}" y="14">{left}</text>'
+        f'<text x="{right_x}" y="14" font-weight="600">{right_esc}</text>'
+        f"</g>"
+        f"</svg>"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -1151,8 +1266,14 @@ def main():
     parser.add_argument("--fingerprints", action="store_true", help="add eligible finding fingerprints to JSON and SARIF")
     parser.add_argument("--git-diff", metavar="BASE_REF", help="scan affected bundles and changed tracked paths")
     parser.add_argument("--recursive-skills", action="store_true", help="discover and audit every SKILL.md bundle in a monorepo")
-    reporters = {"text": text_report, "markdown": markdown_report, "html": html_report, "github-comment": github_comment_report}
-    parser.add_argument("--format", choices=("json", "sarif", *reporters), default="json")
+    reporters = {
+        "text": text_report,
+        "markdown": markdown_report,
+        "html": html_report,
+        "github-comment": github_comment_report,
+        "badge-svg": badge_svg_report,
+    }
+    parser.add_argument("--format", choices=("json", "sarif", "sbom", *reporters), default="json")
     args = parser.parse_args()
     if args.github is None and args.directory is None:
         parser.error("provide a local directory path or --github OWNER/REPO")
@@ -1203,7 +1324,12 @@ def main():
             sys.stdout.reconfigure(encoding="utf-8")
         print(reporters[args.format](result))
     else:
-        report = sarif_report(result, args.directory or Path(".")) if args.format == "sarif" else result
+        if args.format == "sarif":
+            report = sarif_report(result, args.directory or Path("."))
+        elif args.format == "sbom":
+            report = sbom_report(result)
+        else:
+            report = result
         print(json.dumps(report, ensure_ascii=True))
     return {"PASS": 0 if result["smoke_passed"] else 1, "WARN": 1, "BLOCK": 2}[result["verdict"]]
 
