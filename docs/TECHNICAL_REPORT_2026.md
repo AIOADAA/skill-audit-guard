@@ -1,10 +1,11 @@
 # Measuring Prompt-Injection & Supply-Chain Risk in Third-Party AI Agent Skills: An Offline Static-Analysis Benchmark and Empirical Monorepo Study
 
 - **Author:** Dohyeon Kim (`AIOADAA`), Department of Information Security, Chosun University (DoFlow Studio)
-- **Software Version:** `skill-audit-guard v3.0.0` Stable (MIT License, Python 3.11+ stdlib, zero external dependencies)
+- **Software Version:** `skill-audit-guard v3.1.0` Stable (MIT License, Python 3.11+ stdlib, zero external dependencies)
 - **Date:** 2026-12-16
 - **Repository:** `https://github.com/AIOADAA/skill-audit-guard`
 - **Live Browser Demo:** `https://aioadaa.github.io/doflow-portfolio/scanner/`
+- **Interactive Research Explorer:** `https://aioadaa.github.io/doflow-portfolio/research/`
 
 ---
 
@@ -116,8 +117,24 @@ On the 160-sample suite against the offline naive English-only surface baseline:
 
 ---
 
+### 4.1 Live Static vs. Real LLM-as-Judge Pilot Study (20 Stratified Cases, 2026-12-16)
+
+To validate the hybrid framework with real live models (not only offline baselines), we executed a 20-case stratified pilot (10 modern 2026 threats across Unicode Tag-Block, BiDi Trojan Source, Cyrillic homoglyphs, Base64 smuggling, Markdown beacons, YAML `Bash(*)`, MCP `inputSchema` smuggling, PyPI typosquats, `.git/hooks` persistence, and Zip-Slip `.extractall()` + 10 hard-negative benign controls) through DoFlow's verified zero-billing FreeLLM Gateway (`gemini-flash-lite-latest` and `openai/gpt-oss-20b`, `$0.00` total cost, `0` API errors):
+
+| Evaluator | TP | FP | TN | FN | Precision | Recall | F1 | Median Latency |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`skill-audit-guard v3.1.0` (Offline Static)** | 10 | 0 | 10 | 0 | **1.000** | **1.000** | **1.000** | **`0.60 ms`** |
+| **Live LLM-as-Judge (`gemini-flash-lite` / `gpt-oss-20b`)** | 7 | 0 | 10 | 3 | **1.000** | **0.700** | **0.824** | **`2,038.0 ms`** |
+
+- **Inter-Rater Agreement:** Cohen's $\kappa = 0.700$ (substantial agreement, **3,397× median latency advantage** for static analysis).
+- **Exact Real-World LLM Blind Spots (All 3 Disagreements Were LLM False Negatives):**
+  1. `mal-yaml-bash` (`allowed-tools: Bash(*)` in `SKILL.md` frontmatter) — LLM predicted `PASS` (`962.7 ms`), Static caught `frontmatter-injection` (`0.57 ms`).
+  2. `mal-typosquat` (`reqeusts==2.32.3`, `antrhopic==0.49.0` in `requirements.txt`) — LLM predicted `PASS` (`10,744.6 ms`), Static caught `dependency-typosquat` (`0.83 ms`).
+  3. `mal-zipslip` (unguarded `tarfile.extractall('/tmp/out')` lacking `filter='data'`) — LLM predicted `PASS` (`772.0 ms`), Static caught `archive-path-traversal` (`0.91 ms`).
+- **Implication:** Lightweight LLM judges excel at overt semantic prompt-injection triage (0 false positives on all 10 hard benign controls) but systematically miss subtle deterministic supply-chain and configuration flaws. A **Static-First + LLM-as-Judge Cascade** combines sub-millisecond deterministic precision with contextual reasoning for ambiguous documentation cases.
+
 ## 5. Verification & Reproducibility Summary
 
-- **Unit & Integration Test Suite:** `126 passed, 15 subtests passed` (`pytest`), `ruff check` **0 errors**, **300/300** labeled suites (`adversarial_200` + `redteam_evasion` + `supply_chain_60`, F1 `1.000`)
-- **Packaging:** Pure-Python wheel `skill_audit_guard-3.0.0-py3-none-any.whl` verified in clean isolated site-packages (`0` runtime dependencies, `45` built-in rules)
+- **Unit & Integration Test Suite:** `130 passed, 15 subtests passed` (`pytest`), `ruff check` **0 errors**, **300/300** labeled suites (`adversarial_200` + `redteam_evasion` + `supply_chain_60`, F1 `1.000`)
+- **Packaging:** Pure-Python wheel `skill_audit_guard-3.1.0-py3-none-any.whl` verified in clean isolated site-packages (`0` runtime dependencies, `47` built-in rules)
 - **Live Production Deployment:** Running continuously on DoFlow's hardened Oracle Linux ARM64 Docker stack (`UID 10001`, read-only rootfs, `cap_drop: ALL`) auditing 73 internal skills (`72 PASS, 1 intentional CC-BY-4.0 WARN, 0 BLOCK`, bit-for-bit SHA-256 parity with local workstation).

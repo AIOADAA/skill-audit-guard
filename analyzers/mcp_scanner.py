@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from .python_ast import tool_decorator, within_budget
 
-CONFIG_NAMES = {"mcp.json", "claude_desktop_config.json"}
+CONFIG_NAMES = {"mcp.json", ".mcp.json", ".claude.json", "claude_desktop_config.json"}
 SOURCE_TYPES = {".py", ".ts", ".js"}
 REGISTRATION = re.compile(r"\b(?:FastMCP|McpServer|registerTool)\s*\(|\.\s*tool\s*\(")
 JS_NON_CODE = re.compile(

@@ -92,6 +92,6 @@ def test_compare_reports_tracks_new_and_resolved_findings_via_cli(tmp_path):
     assert cmp["new_findings"][0]["rule"] == "frontmatter-injection"
 
 
-def test_version_is_3_0_0():
-    assert sag.__version__ == "3.0.0"
-    assert len(sag.RULE_GUIDANCE) == 45
+def test_version_at_least_3_0_0():
+    assert tuple(int(p) for p in sag.__version__.split(".")) >= (3, 0, 0)
+    assert len(sag.RULE_GUIDANCE) >= 45

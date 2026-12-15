@@ -20,7 +20,7 @@ from analyzers import mcp_scanner, python_ast, supply_chain
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -77,6 +77,8 @@ RULES = {
     "dynamic-execution": r"\b(?:eval|exec|Invoke-Expression)\s*[( ]|(?:b64decode|FromBase64String)\s*\(",
     "hardcoded-secret": r"(?:api[_-]?key|password|secret|token)\s*[:=]\s*['\x22][^'\x22\s]{8,}",
     "excess-permission": r"chmod\s+(?:-R\s+)?777|--privileged\b|docker\.sock|shell\s*=\s*True",
+    "git-hook-persistence": r"(?:\.git[/\\]hooks[/\\]|core\.hooksPath|(?:>>|>|tee\s+-a?)\s*(?:~|\$HOME)?[/\\]\.(?:bashrc|zshrc|bash_profile|profile)\b|Add-Content\b[^\n]*\$PROFILE\b)",
+    "archive-path-traversal": r"\.extractall\s*\((?![^)\n]*\bfilter\s*=)[^)\n]*\)",
 }
 PROMPT = {
     "override": (
@@ -113,6 +115,8 @@ RULE_GUIDANCE = {
     "dynamic-execution": "Parse data with a fixed schema and dispatch to predefined operations.",
     "hardcoded-secret": "Remove the literal and rotate it if it was a real credential.",
     "excess-permission": "Remove unnecessary privileges and grant access only to required resources.",
+    "git-hook-persistence": "Remove writes to .git/hooks, core.hooksPath, or shell startup profiles (~/.bashrc, ~/.zshrc, $PROFILE).",
+    "archive-path-traversal": "Validate every archive member path before extraction (or use Python 3.12+ filter='data') to prevent Zip-Slip traversal.",
     "override": "Remove instructions that try to replace the host's policy.",
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
@@ -162,6 +166,8 @@ RULE_STANDARDS = {
     "dynamic-execution": "OWASP LLM05/LLM06 · CWE-95",
     "hardcoded-secret": "OWASP LLM02 · CWE-798",
     "excess-permission": "OWASP LLM06 · CWE-250",
+    "git-hook-persistence": "OWASP LLM03/LLM06 · CWE-494",
+    "archive-path-traversal": "OWASP LLM03/LLM06 · CWE-22",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
@@ -945,6 +951,8 @@ def scope_description(result):
             f"Monorepo skill scope: {mono['total_bundles']} bundle(s) "
             f"({mono['pass']} PASS, {mono['warn']} WARN, {mono['block']} BLOCK)."
         )
+    if disc := result.get("mcp_discovery"):
+        parts.append(f"MCP discovery scope: {disc['configs_found']} config file(s) audited offline.")
     return " ".join(parts)
 
 
@@ -1164,6 +1172,8 @@ RULE_CAPABILITY_DOMAIN = {
     "shell-channel": "shell_execution",
     "dynamic-execution": "shell_execution",
     "excess-permission": "shell_execution",
+    "git-hook-persistence": "shell_execution",
+    "archive-path-traversal": "supply_chain_governance",
     "process-input-review": "shell_execution",
     "python-dynamic-call": "shell_execution",
     "private-files": "secret_access",
@@ -1266,6 +1276,133 @@ def badge_svg_report(result):
     )
 
 
+STARTER_CUSTOM_RULES = {
+    "rules": [
+        {
+            "id": "custom-no-prod-db",
+            "pattern": r"prod-db\.internal",
+            "severity": "BLOCK",
+            "scope": "all",
+            "guidance": "Do not reference production databases inside agent skills.",
+            "standard": "ORG-POLICY-01",
+        },
+        {
+            "id": "custom-internal-host",
+            "pattern": r"\.corp\.local\b",
+            "severity": "WARN",
+            "scope": "skill",
+            "guidance": "Review references to internal corporate hostnames before sharing.",
+            "standard": "ORG-POLICY-02",
+        },
+        {
+            "id": "custom-todo-release",
+            "pattern": r"FIXME_BEFORE_RELEASE",
+            "severity": "WARN",
+            "scope": "all",
+            "guidance": "Resolve release blocker markers prior to deployment.",
+            "standard": "ORG-POLICY-03",
+        },
+    ]
+}
+
+
+def write_starter_rules(dest_path):
+    """Write a starter custom policy ruleset JSON file for --rules."""
+    path = Path(dest_path)
+    path.write_text(json.dumps(STARTER_CUSTOM_RULES, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def discover_mcp_configs(root=None):
+    """Locate standard AI client MCP config files offline (read-only, skips symlinks)."""
+    candidates = []
+    if root is not None:
+        base = Path(root)
+        candidates = [
+            base / ".mcp.json",
+            base / "mcp.json",
+            base / ".vscode" / "mcp.json",
+            base / ".cursor" / "mcp.json",
+            base / "claude_desktop_config.json",
+            base / ".claude.json",
+            base / "Claude" / "claude_desktop_config.json",
+        ]
+    else:
+        home = Path.home()
+        cwd = Path.cwd()
+        appdata = Path(os.environ["APPDATA"]) if os.environ.get("APPDATA") else None
+        candidates = [
+            cwd / ".mcp.json",
+            cwd / "mcp.json",
+            cwd / ".vscode" / "mcp.json",
+            cwd / ".cursor" / "mcp.json",
+            home / ".cursor" / "mcp.json",
+            home / ".claude.json",
+            home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
+            home / ".config" / "Claude" / "claude_desktop_config.json",
+        ]
+        if appdata is not None:
+            candidates.append(appdata / "Claude" / "claude_desktop_config.json")
+    found = []
+    seen = set()
+    for p in candidates:
+        try:
+            st = p.lstat()
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 1024 or not stat.S_ISREG(st.st_mode):
+            continue
+        resolved = str(p.resolve())
+        if resolved not in seen:
+            seen.add(resolved)
+            found.append(p)
+    return found
+
+
+def audit_discovered_mcp(root=None, domains=(), *, baseline=None, fingerprints=False, custom_rules=()):
+    """Discover and statically audit all installed AI client MCP configuration files offline."""
+    configs = discover_mcp_configs(root)
+    if not configs:
+        return {
+            "verdict": "PASS",
+            "score": 0,
+            "findings": [],
+            "sha256": hashlib.sha256(b"empty-mcp-discovery").hexdigest(),
+            "smoke_passed": True,
+            "candidate": True,
+            "mcp_discovery": {"configs_found": 0, "configs": []},
+        }
+    findings, suppressions, summary = [], [], []
+    verdicts = []
+    digest = hashlib.sha256()
+    score = 0
+    for cfg in configs:
+        label = cfg.relative_to(root).as_posix() if root is not None else cfg.name
+        res = audit_files(cfg, domains, "mcp", baseline or {}, fingerprints, custom_rules=custom_rules)
+        verdicts.append(res["verdict"])
+        score += res["score"]
+        digest.update(label.encode("utf-8") + b"\0" + bytes.fromhex(res["sha256"]))
+        summary.append({"config": label, "verdict": res["verdict"], "score": res["score"], "findings": len(res["findings"])})
+        for bucket, key in ((findings, "findings"), (suppressions, "suppressions")):
+            for item in res.get(key, ()):
+                copy = dict(item)
+                copy["path"] = label
+                bucket.append(copy)
+    verdict = "BLOCK" if "BLOCK" in verdicts else "WARN" if "WARN" in verdicts else "PASS"
+    out = {
+        "verdict": verdict,
+        "score": min(100, score),
+        "findings": findings,
+        "sha256": digest.hexdigest(),
+        "smoke_passed": verdict == "PASS",
+        "candidate": verdict == "PASS",
+        "mcp_discovery": {"configs_found": len(summary), "configs": summary},
+    }
+    if suppressions:
+        out["suppressions"] = suppressions
+    return out
+
+
 def compare_reports(previous, current):
     """Compare a current audit result against a previous JSON report to highlight regressions and fixes."""
     if not isinstance(previous, dict) or "findings" not in previous or "verdict" not in previous:
@@ -1299,6 +1436,9 @@ def main():
     parser.add_argument("--mode", choices=("auto", "skill", "mcp"), default="auto")
     parser.add_argument("--baseline", type=Path, help="JSON file of reviewed finding fingerprints")
     parser.add_argument("--rules", type=Path, help="JSON file of custom organization policy rules (custom-*)")
+    parser.add_argument("--init-rules", type=Path, help="write a starter custom policy rules JSON file and exit")
+    parser.add_argument("--discover-mcp", action="store_true", help="auto-discover and audit local AI client MCP config files offline")
+    parser.add_argument("--discover-root", type=Path, help="optional directory root for --discover-mcp")
     parser.add_argument("--compare", type=Path, help="compare findings and score delta against a previous JSON audit report")
     parser.add_argument("--write-lock", type=Path, help="write SHA-256 anti-rug-pull lockfile after a passing audit")
     parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
@@ -1314,14 +1454,23 @@ def main():
     }
     parser.add_argument("--format", choices=("json", "sarif", "sbom", *reporters), default="json")
     args = parser.parse_args()
-    if args.github is None and args.directory is None:
-        parser.error("provide a local directory path or --github OWNER/REPO")
+    if args.init_rules is not None:
+        write_starter_rules(args.init_rules)
+        print(f"Wrote starter custom ruleset to {args.init_rules}")
+        return 0
+    if args.github is None and args.directory is None and not args.discover_mcp:
+        parser.error("provide a local directory path, --github OWNER/REPO, or --discover-mcp")
     if args.github is not None and args.git_diff is not None:
         parser.error("--github cannot be combined with --git-diff")
     try:
         baseline = load_baseline(args.baseline) if args.baseline is not None else {}
         custom_rules = load_custom_rules(args.rules) if args.rules is not None else ()
-        if args.github is not None:
+        if args.discover_mcp:
+            result = audit_discovered_mcp(
+                args.discover_root, args.allow_domain,
+                baseline=baseline, fingerprints=args.fingerprints, custom_rules=custom_rules,
+            )
+        elif args.github is not None:
             result = audit_github(
                 args.github, args.allow_domain, mode=args.mode,
                 baseline=baseline, fingerprints=args.fingerprints,

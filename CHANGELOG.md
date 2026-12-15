@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.1.0
+
+- Added `git-hook-persistence` (`BLOCK`, OWASP LLM03/LLM06, CWE-494): detects writes to `.git/hooks/`, `git config core.hooksPath`, and shell startup profile persistence (`~/.bashrc`, `~/.zshrc`, `$PROFILE`).
+- Added `archive-path-traversal` (`BLOCK`, OWASP LLM03/LLM06, CWE-22): blocks unguarded `.extractall(...)` calls lacking `filter=` sanitization (Zip-Slip / Tar-Slip) while permitting safe Python 3.12+ `filter='data'` extractions.
+- Added `--discover-mcp` (`audit_discovered_mcp`) to automatically discover and audit local AI client MCP configuration files (`.mcp.json`, `mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `.claude.json`, `claude_desktop_config.json`) offline in one command.
+- Added `--init-rules policy.json` to generate a ready-to-edit custom organization policy starter file.
+- Expanded test suite to **130 PASS + 15 subtests** across **47 built-in rules**.
+
 ## v3.0.0
 
 - **Production/Stable Milestone (45 built-in rules · 8 output formats · 300 labeled benchmark cases).**

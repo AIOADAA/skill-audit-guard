@@ -1,6 +1,6 @@
-# Skill Audit Guard (`v3.0.0`)
+# Skill Audit Guard (`v3.1.0`)
 
-[한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
+[한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [Interactive Research Lab](https://aioadaa.github.io/doflow-portfolio/research/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
 **Offline, zero-dependency static security auditor for AI agent skill bundles (`SKILL.md`) and Model Context Protocol (MCP) configurations.**
 
@@ -8,14 +8,14 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 
 ---
 
-## Key Capabilities (`v3.0.0` · 45 Built-in Rules · 8 Output Formats)
+## Key Capabilities (`v3.1.0` · 47 Built-in Rules · 8 Output Formats)
 
 | Defense Layer | What It Detects / Provides |
 |---|---|
 | **Multilingual & Stealth Prompt Defense** | EN/KO/JA/ZH/ES prompt overrides, secret disclosure, exfiltration & abuse · 2-line split-prompt sliding window · Unicode Tag-block (`U+E0000–U+E007F`), BiDi Trojan Source & zero-width density (`unicode-stealth`) · Mixed-script Cyrillic/Greek & fullwidth Latin lookalikes (`homoglyph-spoofing`) · Multi-line HTML comment directives (`hidden-comment-injection`) |
 | **Obfuscation, Exfil & Frontmatter** | Offline semantic Base64 decode & PowerShell `-EncodedCommand` (`encoded-payload-smuggling`) · Zero-click Markdown image beacons `![](https://...?secret={{...}})` (`markdown-link-exfil`) · YAML frontmatter wildcard shell grants `allowed-tools: Bash(*)` & metacharacters (`frontmatter-injection`) |
 | **Python AST & MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning, cross-server tool shadowing & nested `inputSchema`/`parameters` smuggling (`mcp-schema-smuggling`) · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
-| **Supply-Chain & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Cryptographic SHA-256 anti-rug-pull lockfiles (`--write-lock` / `--verify-lock` → `rug-pull-drift`) · Regression diffing (`--compare prev.json`) · Custom organization policy rules (`--rules policy.json`) · Monorepo nested bundle discovery (`--recursive-skills`) · Opt-in 8-way parallel remote GitHub scan (`--github OWNER/REPO --recursive-skills`) · Git diff scoping (`--git-diff`) |
+| **Supply-Chain & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Git hook / shell profile persistence (`git-hook-persistence`) & unguarded `.extractall()` Zip-Slip (`archive-path-traversal`) · Local AI client MCP auto-discovery (`--discover-mcp`) · Starter policy generator (`--init-rules`) · Cryptographic SHA-256 anti-rug-pull lockfiles (`--write-lock` / `--verify-lock`) · Regression diffing (`--compare prev.json`) · Custom `--rules` · 8-way parallel `--github --recursive-skills` |
 | **8 Zero-Leak Output Formats** | `json` · `sarif` (2.1.0, GitHub Code Scanning) · `text` · `markdown` (OWASP LLM 2025 & CWE table) · `html` (offline CSP-hardened) · `github-comment` (sticky PR review comment) · `sbom` (`skill-audit-sbom/v1` capability inventory) · `badge-svg` (flat grade badge `A+`–`F`) |
 
 ---
@@ -52,7 +52,9 @@ skill-audit-guard ./approved-skill --verify-lock ./approved-skill.lock.json
 skill-audit-guard ./candidate --rules ./corp-policy.json --format github-comment > pr-comment.md
 skill-audit-guard ./candidate --format sbom > skill.sbom.json
 skill-audit-guard ./candidate --format badge-svg > security-badge.svg
-skill-audit-guard ./candidate --allow-domain docs.python.org --format sarif > audit.sarif
+# 5. Auto-discover & audit all installed AI client MCP configs locally (Cursor/Claude/VS Code)
+skill-audit-guard --discover-mcp --format text
+skill-audit-guard --init-rules ./corp-policy.json
 ```
 
 | Exit code | Meaning |
@@ -118,7 +120,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: AIOADAA/skill-audit-guard@v3.0.0
+      - uses: AIOADAA/skill-audit-guard@v3.1.0
         id: audit
         with:
           directory: skills
@@ -132,7 +134,7 @@ jobs:
           sarif_file: ${{ steps.audit.outputs.sarif-file }}
 ```
 
-Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) and `steps.audit.outputs.exit-code`, plus optional `rules` and `verify-lock` inputs. For local commits, configure `.pre-commit-config.yaml` with `rev: v3.0.0`.
+Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) and `steps.audit.outputs.exit-code`, plus optional `rules` and `verify-lock` inputs. For local commits, configure `.pre-commit-config.yaml` with `rev: v3.1.0`.
 
 ---
 
@@ -146,13 +148,13 @@ Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) 
 
 ## Documentation & Verification
 
-- [docs/RULES.md](docs/RULES.md) — Complete 45-rule catalog mapped to OWASP LLM Top 10 2025, OWASP MCP Top 10 2025, and CWE
+- [docs/RULES.md](docs/RULES.md) — Complete 47-rule catalog mapped to OWASP LLM Top 10 2025, OWASP MCP Top 10 2025, and CWE
 - [docs/TECHNICAL_REPORT_2026.md](docs/TECHNICAL_REPORT_2026.md) — Full benchmark methodology, 5-monorepo empirical study, and hybrid evaluation harness
 - [docs/CORPUS_AUDIT_64.md](docs/CORPUS_AUDIT_64.md) — Internal 64-skill library audit (`63 PASS / 1 intentional CC-BY-4.0 WARN / 0 BLOCK`)
 - [docs/INTHEWILD_PUBLIC_AUDIT_2026.md](docs/INTHEWILD_PUBLIC_AUDIT_2026.md) — Initial 8-repo in-the-wild public audit
 - [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
-CI verifies Python 3.11–3.13 with `ruff check`, `pytest` (**126 PASS + 15 subtests**), official OASIS SARIF 2.1.0 schema validation, all labeled benchmarks (**300/300**), hybrid triage check, pre-commit manifest validation, and live GitHub Action smoke runs.
+CI verifies Python 3.11–3.13 with `ruff check`, `pytest` (**130 PASS + 15 subtests**), official OASIS SARIF 2.1.0 schema validation, all labeled benchmarks (**300/300**), hybrid triage check, pre-commit manifest validation, and live GitHub Action smoke runs.
 
 ## License
 
