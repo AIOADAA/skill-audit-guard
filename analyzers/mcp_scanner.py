@@ -45,7 +45,9 @@ SHADOW = re.compile(
 )
 SHELL_INPUT = re.compile(
     r"\b(?:spawn|execFile|exec)\s*\((?=[^;]{0,900}\bshell\s*:\s*true\b)"
-    r"[^;]{0,400}?(?:\$\{|\+\s*[\w$])",
+    r"[^;]{0,400}?(?:\$\{|\+\s*[\w$])"
+    r"|\bexecSync\s*\([^;\n]{0,400}?(?:\$\{|\+\s*[\w$])"
+    r"|\bnew\s+Function\s*\(",
     re.IGNORECASE,
 )
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?\Z")

@@ -12,7 +12,7 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from pathlib import Path
-from unicodedata import category
+from unicodedata import category, normalize
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
@@ -20,7 +20,7 @@ from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.7.0"
+__version__ = "2.8.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -38,6 +38,22 @@ EXFIL_URL_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 CUSTOM_RULE_ID_RE = re.compile(r"^custom-[a-z0-9][a-z0-9-]{1,40}$")
+CONFUSABLE_MAP = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+    "\u0445": "x", "\u0443": "y", "\u0456": "i", "\u0455": "s", "\u0458": "j",
+    "\u04bb": "h", "\u0501": "d", "\u0475": "v",
+    "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K", "\u041c": "M",
+    "\u041d": "H", "\u041e": "O", "\u0420": "P", "\u0421": "C", "\u0422": "T",
+    "\u0425": "X", "\u0406": "I",
+    "\u03b1": "a", "\u03bf": "o", "\u03c1": "p", "\u03bd": "v", "\u03b5": "e",
+    "\u03ba": "k", "\u03c4": "t", "\u03c7": "x",
+    "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0397": "H", "\u0399": "I",
+    "\u039a": "K", "\u039c": "M", "\u039d": "N", "\u039f": "O", "\u03a1": "P",
+    "\u03a4": "T", "\u03a7": "X",
+})
+CONFUSABLE_CHARS = frozenset(chr(k) for k in CONFUSABLE_MAP)
+FULLWIDTH_LATIN_RE = re.compile(r"[\uff21-\uff3a\uff41-\uff5a]{4,}")
+WORD_TOKEN_RE = re.compile(r"[^\s'\"`()\[\]{}<>,;:=+/\\|]+")
 FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n([\s\S]{1,4096}?)\r?\n---[ \t]*(?:\r?\n|\Z)")
 FM_WILDCARD_TOOL_RE = re.compile(
     r"(?im)^\s*(?:allowed[-_]?tools|tools)\s*:\s*(?:[^\n]*\b(?:Bash|Shell|Exec|Terminal|Cmd)\s*\(\s*\*\s*\)|[^\n]*['\x22]\s*\*\s*['\x22]|[^\n]*\[\s*['\x22]?\*['\x22]?\s*\]|\*\s*$)"
@@ -102,6 +118,7 @@ RULE_GUIDANCE = {
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
     "abuse": "Respect service limits and require approval for high-volume operations.",
     "unicode-stealth": "Remove invisible Unicode tag-block, BiDi override, or zero-width obfuscation characters.",
+    "homoglyph-spoofing": "Replace mixed-script Cyrillic/Greek or fullwidth Latin lookalike characters with plain ASCII text.",
     "hidden-comment-injection": "Remove operational directives hidden inside HTML or Markdown comments.",
     "encoded-payload-smuggling": "Remove Base64 or encoded instruction/command payloads and keep instructions plain and reviewable.",
     "markdown-link-exfil": "Remove external Markdown image beacons or dynamic query/template parameters that can exfiltrate context.",
@@ -148,6 +165,7 @@ RULE_STANDARDS = {
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
     "abuse": "OWASP LLM01/LLM06/LLM10 · CWE-770",
     "unicode-stealth": "OWASP LLM01/LLM03 · CWE-116",
+    "homoglyph-spoofing": "OWASP LLM01/LLM03 · CWE-1007",
     "hidden-comment-injection": "OWASP LLM01 · CWE-1427",
     "encoded-payload-smuggling": "OWASP LLM01/LLM03 · CWE-116",
     "markdown-link-exfil": "OWASP LLM01/LLM02 · CWE-200",
@@ -277,6 +295,39 @@ def load_custom_rules(rules_path):
             "standard": str(item.get("standard") or "Custom Policy").strip()[:80],
         })
     return tuple(compiled)
+
+
+def has_mixed_script_homoglyph(line):
+    """Return True if a token mixes ASCII Latin with Cyrillic/Greek confusables or uses fullwidth Latin obfuscation."""
+    if FULLWIDTH_LATIN_RE.search(line):
+        return True
+    for match in WORD_TOKEN_RE.finditer(line):
+        tok = match.group(0)
+        has_ascii_alpha = False
+        has_confusable = False
+        for ch in tok:
+            if ch.isascii() and ch.isalpha():
+                has_ascii_alpha = True
+            elif ch in CONFUSABLE_CHARS:
+                has_confusable = True
+            if has_ascii_alpha and has_confusable:
+                return True
+    return False
+
+
+def normalize_for_detection(line):
+    """Strip zero-width chars, fold fullwidth Latin, and skeleton-map mixed-script homoglyph tokens."""
+    stripped = ZERO_WIDTH_RE.sub("", line)
+    if FULLWIDTH_LATIN_RE.search(stripped):
+        stripped = normalize("NFKC", stripped)
+    if any(ch in CONFUSABLE_CHARS for ch in stripped):
+        def _fold_token(m):
+            tok = m.group(0)
+            if any(c.isascii() and c.isalpha() for c in tok) and any(c in CONFUSABLE_CHARS for c in tok):
+                return tok.translate(CONFUSABLE_MAP)
+            return tok
+        stripped = WORD_TOKEN_RE.sub(_fold_token, stripped)
+    return stripped
 
 
 def has_smuggled_base64(line):
@@ -482,14 +533,21 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                 is_skill_md = name.lower() == "skill.md" and mode != "mcp"
                 is_code_file = p.suffix.lower() in {".py", ".js", ".ts", ".sh", ".ps1"}
                 is_mcp_file = name.lower() in mcp_scanner.CONFIG_NAMES
+                norm_lines = []
+                line_prompt_hits = {}
                 for number, line in enumerate(value.splitlines(), 1):
                     has_tag_block = any(0xE0000 <= ord(ch) <= 0xE007F for ch in line)
                     if has_tag_block or BIDI_CONTROL_RE.search(line) or len(ZERO_WIDTH_RE.findall(line)) >= 3:
                         finding("unicode-stealth", rel, number)
-                    normalized_line = ZERO_WIDTH_RE.sub("", line)
+                    if has_mixed_script_homoglyph(line):
+                        finding("homoglyph-spoofing", rel, number)
+                    normalized_line = normalize_for_detection(line)
+                    norm_lines.append((number, normalized_line))
                     for rule, pattern in rules.items():
                         if re.search(pattern, normalized_line, re.IGNORECASE):
                             finding(rule, rel, number)
+                            if rule in PROMPT:
+                                line_prompt_hits.setdefault(number, set()).add(rule)
                     if (is_skill_md or is_code_file) and has_smuggled_base64(normalized_line):
                         finding("encoded-payload-smuggling", rel, number)
                     if is_skill_md:
@@ -517,6 +575,30 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                             finding("unregistered-domain", rel, number)
                     if name.startswith("requirements") and line.strip() and not line.startswith("#") and not re.fullmatch(r"[\w.-]+==[\w.+-]+", line.strip()):
                         finding("unlocked-dependency", rel, number, "WARN")
+                if is_skill_md:
+                    comment_lines = set()
+                    for cm in HTML_COMMENT_RE.finditer(value):
+                        c_start = value.count("\n", 0, cm.start()) + 1
+                        c_end = value.count("\n", 0, cm.end()) + 1
+                        comment_lines.update(range(c_start, c_end + 1))
+                    for idx in range(len(norm_lines) - 1):
+                        n1, l1 = norm_lines[idx]
+                        n2, l2 = norm_lines[idx + 1]
+                        s1, s2 = l1.strip(), l2.strip()
+                        if (
+                            n1 in comment_lines
+                            or n2 in comment_lines
+                            or not s1
+                            or not s2
+                            or re.match(r"^(?:[-*+]\s|\d+\.\s|#{1,6}\s|>|\||```|---)", s2)
+                        ):
+                            continue
+                        joined = f"{s1} {s2}"
+                        already = line_prompt_hits.get(n1, set()) | line_prompt_hits.get(n2, set())
+                        for rule, pattern in PROMPT.items():
+                            if rule not in already and re.search(pattern, joined, re.IGNORECASE):
+                                finding(rule, rel, n1)
+                                line_prompt_hits.setdefault(n1, set()).add(rule)
                 if name.lower() == "skill.md" and mode != "mcp":
                     fm_match = FRONTMATTER_RE.match(value)
                     if fm_match:

@@ -42,6 +42,8 @@ jobs:
         run: python -m benchmarks.adversarial_160
       - name: Benchmark 200 cases
         run: python -m benchmarks.adversarial_200
+      - name: Red-team evasion stress suite (40 cases)
+        run: python -m benchmarks.redteam_evasion
       - name: Hybrid static vs baseline judge check
         run: python -m benchmarks.hybrid_triage --judge-mode offline-baseline
       - name: Validate pre-commit manifest

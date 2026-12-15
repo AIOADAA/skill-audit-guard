@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.8.0
+
+- Added `homoglyph-spoofing` (`BLOCK`, OWASP LLM01/LLM03, CWE-1007) with mixed-script Cyrillic/Greek confusable detection and fullwidth Latin obfuscation folding prior to prompt/source rule matching — while preserving zero false positives on pure Russian, Greek, math symbols, and CJK prose.
+- Added a 2-line cross-line sliding window for `SKILL.md` prompt rules (`override`, `reveal`, `exfiltration`, `abuse`) to block split-line prompt-injection evasions across EN/KO/JA/ZH/ES without duplicate alerts.
+- Hardened JS/TS MCP scanner (`analyzers/mcp_scanner.py`) to catch interpolated `execSync(...)` and `new Function(...)` dynamic execution backdoors while permitting static literal commands.
+- Added 40-case adaptive Red-Team Evasion Stress Suite (`benchmarks/redteam_evasion.py`, `40/40`, F1 `1.000`) gated in CI and Release workflows (240 total labeled cases across `adversarial_200` + `redteam_evasion`).
+
 ## v2.7.0
 
 - Added `frontmatter-injection` (`BLOCK`, OWASP LLM01/LLM06, CWE-1427): detects unrestricted wildcard shell tool grants (`allowed-tools: Bash(*)` / `*`), shell metacharacter injection in `name`/`command`, and concealed operational directives inside `SKILL.md` YAML frontmatter.

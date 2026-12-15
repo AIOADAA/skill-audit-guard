@@ -89,7 +89,8 @@ def test_mcp_remote_transport_blocks_plaintext_remote_and_wildcard_bind(tmp_path
 
 
 def test_github_comment_formatter_and_cli_v270(tmp_path):
-    assert sag.__version__ == "2.7.0"
+    parts = tuple(int(p) for p in sag.__version__.split("."))
+    assert parts >= (2, 7, 0)
     b = _make_bundle(
         tmp_path / "pr-bad",
         {
