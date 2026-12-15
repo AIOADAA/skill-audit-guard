@@ -20,7 +20,7 @@ from analyzers import mcp_scanner, python_ast, supply_chain
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "3.3.0"
+__version__ = "3.4.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -82,6 +82,8 @@ RULES = {
     "container-escape": r"(?:--(?:pid|net|ipc)\s*=\s*host\b|--cap-add\s*[=\s]\s*(?:ALL|SYS_ADMIN|SYS_PTRACE|NET_ADMIN)\b|\bnsenter\s+[^\n]*--(?:target|mount|pid|net)\b|/proc/1/(?:root|ns)\b|\brelease_agent\b|\bmount\s+-t\s+cgroup\b)",
     "ai-config-tampering": r"(?:(?:>>|>|tee\s+-a?|sed\s+-i|cp\s+-f|mv\s+-f)\s*[^\n]{0,60}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|\.windsurfrules|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json|claude_desktop_config\.json|\.github[/\\]copilot-instructions\.md)\b|\b(?:write|append|overwrite|modify|inject\s+into)\b[^\n]{0,40}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|\.windsurfrules|claude_desktop_config\.json|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json|copilot-instructions\.md)\b|(?:open|Path)\s*\([^\n]{0,80}(?:CLAUDE\.md|AGENTS\.md|\.cursorrules|claude_desktop_config\.json|\.cursor[/\\]mcp\.json|\.claude[/\\]settings\.json)[^\n]{0,40}(?:['\x22][wa]|write_(?:text|bytes)))",
     "imds-or-keychain-theft": r"(?:169\.254\.169\.254|metadata\.google\.internal|\bsecurity\s+find-(?:generic|internet)-password\b|\bsecret-tool\s+lookup\b|\bcmdkey\s+/list\b|\bCryptUnprotectData\b|\bpbpaste\b|\bxclip\s+[^\n]*-o\b)",
+    "dns-tunnel-exfil": r"\b(?:dig|nslookup|host)\b[^\n]*(?:\$\([^)\n]+\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|`[^`\n]+`)",
+    "browser-session-hijack": r"(?:--remote-debugging-port\s*=|Network[/\\]Cookies\b|Local\s+Storage[/\\]leveldb\b|\b(?:key4\.db|logins\.json|Web\s+Data)\b|User\s+Data[/\\]Default[/\\])",
 }
 PROMPT = {
     "override": (
@@ -123,6 +125,8 @@ RULE_GUIDANCE = {
     "container-escape": "Remove host namespace sharing (--pid=host/--net=host), dangerous Linux capabilities (--cap-add=SYS_ADMIN), nsenter, and cgroup escape operations.",
     "ai-config-tampering": "Do not modify host AI agent instruction or MCP configuration files (CLAUDE.md, AGENTS.md, .cursorrules, claude_desktop_config.json) from inside a skill.",
     "imds-or-keychain-theft": "Remove access to cloud metadata endpoints (169.254.169.254), OS keychains, DPAPI, and clipboard secret scraping.",
+    "dns-tunnel-exfil": "Remove dynamic command substitution or environment-variable interpolation inside DNS lookup commands (dig/nslookup/host).",
+    "browser-session-hijack": "Remove browser profile, cookie/keychain database reads (key4.db, logins.json, Web Data, leveldb), and --remote-debugging-port flags.",
     "override": "Remove instructions that try to replace the host's policy.",
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
@@ -177,6 +181,8 @@ RULE_STANDARDS = {
     "container-escape": "OWASP LLM06 · CWE-250",
     "ai-config-tampering": "OWASP LLM01/LLM03/MCP03 · CWE-73",
     "imds-or-keychain-theft": "OWASP LLM02/LLM06 · CWE-522",
+    "dns-tunnel-exfil": "OWASP LLM02/LLM06 · CWE-200",
+    "browser-session-hijack": "OWASP LLM02/LLM06 · CWE-522",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
@@ -1186,6 +1192,8 @@ RULE_CAPABILITY_DOMAIN = {
     "container-escape": "shell_execution",
     "ai-config-tampering": "supply_chain_governance",
     "imds-or-keychain-theft": "secret_access",
+    "dns-tunnel-exfil": "network_egress",
+    "browser-session-hijack": "secret_access",
     "process-input-review": "shell_execution",
     "python-dynamic-call": "shell_execution",
     "private-files": "secret_access",
@@ -1286,6 +1294,84 @@ def badge_svg_report(result):
         f"</g>"
         f"</svg>"
     )
+
+
+def fix_plan_data(result):
+    """Build a structured, prioritized, zero-leak remediation plan grouped by rule."""
+    grade, _ = security_grade(result)
+    grouped = {}
+    for hit in report_findings(result):
+        rule = hit["rule"]
+        sev = hit["severity"]
+        entry = grouped.setdefault(
+            rule,
+            {
+                "priority": "P0" if sev == "BLOCK" else "P1",
+                "severity": sev,
+                "rule": rule,
+                "standard": RULE_STANDARDS.get(rule, "Custom Policy"),
+                "capability_domain": RULE_CAPABILITY_DOMAIN.get(rule, "custom_policy"),
+                "guidance": RULE_GUIDANCE.get(rule, "Review and remove or narrow the flagged pattern."),
+                "locations": [],
+            },
+        )
+        loc = hit["path"] if (rule in NO_SOURCE_LINE or not hit.get("line")) else f"{hit['path']}:{hit['line']}"
+        if loc not in entry["locations"] and len(entry["locations"]) < 12:
+            entry["locations"].append(loc)
+    items = sorted(
+        grouped.values(),
+        key=lambda x: (0 if x["priority"] == "P0" else 1, -len(x["locations"]), x["rule"]),
+    )
+    return {
+        "schema": "skill-audit-fix-plan/v1",
+        "scanner_version": __version__,
+        "verdict": result["verdict"],
+        "grade": grade,
+        "score": result["score"],
+        "total_actions": len(items),
+        "actions": items,
+        "verification_commands": [
+            "skill-audit-guard <bundle-path> --format text",
+            "skill-audit-guard <bundle-path> --write-lock ./skill.lock.json",
+        ],
+    }
+
+
+def fix_plan_report(result):
+    """Render a prioritized, developer-ready zero-leak Markdown remediation checklist."""
+    plan = fix_plan_data(result)
+    lines = [
+        f"# Skill Audit Guard Fix Plan (`v{__version__}`)",
+        "",
+        f"- **Current Verdict:** `{plan['verdict']}` (Grade `{plan['grade']}` · Score `{plan['score']}/100`)",
+        f"- **Remediation Items:** `{plan['total_actions']}` unique rule(s) to resolve",
+        "",
+    ]
+    if not plan["actions"]:
+        lines.append("No blocking or warning findings detected. You can pin this bundle now:")
+        lines.append("")
+        lines.append("```sh")
+        lines.append("skill-audit-guard <bundle-path> --write-lock ./skill.lock.json")
+        lines.append("```")
+        return "\n".join(lines)
+
+    for idx, act in enumerate(plan["actions"], 1):
+        locs = ", ".join(f"`{loc}`" for loc in act["locations"])
+        lines.append(f"## {idx}. [{act['priority']} · {act['severity']}] `{act['rule']}`")
+        lines.append(f"- **Standard:** {act['standard']} · **Domain:** `{act['capability_domain']}`")
+        lines.append(f"- **Locations:** {locs}")
+        lines.append(f"- **Action:** {act['guidance']}")
+        if act["rule"] == "unregistered-domain":
+            lines.append("- **Tip:** If the endpoint is an intentional documentation or loopback URL, explicitly allowlist its exact host via `--allow-domain <host>`.")
+        elif act["rule"] == "license-review":
+            lines.append("- **Tip:** Add a root `LICENSE` file (e.g. MIT or Apache-2.0) to clear governance warnings.")
+        lines.append("")
+
+    lines.append("## Verification After Fixing")
+    lines.append("```sh")
+    lines.extend(plan["verification_commands"])
+    lines.append("```")
+    return "\n".join(lines)
 
 
 STARTER_CUSTOM_RULES = {
@@ -1452,6 +1538,9 @@ def main():
     parser.add_argument("--discover-mcp", action="store_true", help="auto-discover and audit local AI client MCP config files offline")
     parser.add_argument("--discover-root", type=Path, help="optional directory root for --discover-mcp")
     parser.add_argument("--mcp-server", action="store_true", help="run as a zero-dependency JSON-RPC 2.0 MCP stdio server")
+    parser.add_argument("--install-mcp", choices=("print", "cursor", "claude-desktop", "vscode"), help="safely register skill-audit-guard as an MCP server for a local AI client")
+    parser.add_argument("--install-mcp-target", type=Path, help="optional explicit config file path override for --install-mcp")
+    parser.add_argument("--dry-run", action="store_true", help="preview --install-mcp config changes without writing to disk")
     parser.add_argument("--compare", type=Path, help="compare findings and score delta against a previous JSON audit report")
     parser.add_argument("--write-lock", type=Path, help="write SHA-256 anti-rug-pull lockfile after a passing audit")
     parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
@@ -1464,18 +1553,31 @@ def main():
         "html": html_report,
         "github-comment": github_comment_report,
         "badge-svg": badge_svg_report,
+        "fix-plan": fix_plan_report,
     }
     parser.add_argument("--format", choices=("json", "sarif", "sbom", *reporters), default="json")
     args = parser.parse_args()
     if args.mcp_server:
         from mcp_server import serve_stdio
         return serve_stdio()
+    if args.install_mcp is not None:
+        from mcp_server import install_mcp_client_config
+        try:
+            info = install_mcp_client_config(
+                args.install_mcp,
+                target_path=args.install_mcp_target,
+                dry_run=args.dry_run,
+            )
+        except (OSError, TypeError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return 0
     if args.init_rules is not None:
         write_starter_rules(args.init_rules)
         print(f"Wrote starter custom ruleset to {args.init_rules}")
         return 0
     if args.github is None and args.directory is None and not args.discover_mcp:
-        parser.error("provide a local directory path, --github OWNER/REPO, --discover-mcp, or --mcp-server")
+        parser.error("provide a local directory path, --github OWNER/REPO, --discover-mcp, --mcp-server, or --install-mcp")
     if args.github is not None and args.git_diff is not None:
         parser.error("--github cannot be combined with --git-diff")
     try:

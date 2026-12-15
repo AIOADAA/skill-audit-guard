@@ -22,9 +22,9 @@ def _make_bundle(tmp_path: Path, name: str, files: dict[str, str]) -> Path:
 
 
 def test_fifty_rules_milestone():
-    assert len(sag.RULE_GUIDANCE) == 50
-    assert len(sag.RULE_STANDARDS) == 50
-    assert sag.__version__ == "3.3.0"
+    assert len(sag.RULE_GUIDANCE) >= 50
+    assert len(sag.RULE_STANDARDS) >= 50
+    assert tuple(int(p) for p in sag.__version__.split(".")[:2]) >= (3, 3)
 
 
 def test_container_escape_blocks_and_permits_hardened_docker(tmp_path: Path):

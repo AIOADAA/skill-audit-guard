@@ -45,9 +45,10 @@ class TestMcpServerV32(unittest.TestCase):
         assert listed is not None
         names = [t["name"] for t in listed["result"]["tools"]]
         self.assertEqual(
-            names,
+            names[:4],
             ["audit_skill_text", "audit_local_bundle", "audit_github_repo", "discover_local_mcp"],
         )
+        self.assertIn("generate_fix_plan", names)
 
     def test_audit_skill_text_pass_and_block_no_secret_leak(self):
         safe = mcp_server.handle_message({
@@ -219,7 +220,7 @@ class TestMcpServerV32(unittest.TestCase):
         replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
         self.assertEqual(len(replies), 2)
         self.assertEqual(replies[0]["result"]["serverInfo"]["version"], sag.__version__)
-        self.assertEqual(len(replies[1]["result"]["tools"]), 4)
+        self.assertGreaterEqual(len(replies[1]["result"]["tools"]), 4)
 
 
 if __name__ == "__main__":

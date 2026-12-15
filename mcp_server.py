@@ -7,6 +7,7 @@ third-party dependencies and zero execution of audited code.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -136,6 +137,31 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "generate_fix_plan",
+        "description": (
+            "Audit raw SKILL.md, script, or MCP config text offline and return a prioritized "
+            "zero-leak remediation plan (P0/P1 actions, OWASP/CWE mapping, and verification steps)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "Raw text of a SKILL.md, mcp.json, or script file to audit and remediate.",
+                },
+                "filename": {
+                    "type": "string",
+                    "default": "SKILL.md",
+                },
+                "allow_domains": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+            },
+            "required": ["content"],
+        },
+    },
 ]
 
 
@@ -246,6 +272,28 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         domains = _normalize_domains(arguments.get("allow_domains"))
         result = sag.audit_discovered_mcp(root, domains)
         return _format_audit_payload(result)
+
+    if name == "generate_fix_plan":
+        content = arguments.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("content must be a non-empty string")
+        if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise ValueError(f"content exceeds {MAX_TEXT_BYTES} byte limit")
+        filename = str(arguments.get("filename") or "SKILL.md").strip()
+        if not SAFE_FILENAME_RE.match(filename) or ".." in filename:
+            raise ValueError("filename must be a safe single-segment basename")
+        domains = _normalize_domains(arguments.get("allow_domains"))
+        with tempfile.TemporaryDirectory(prefix="sag_fix_") as tmp:
+            root = Path(tmp)
+            target = root / filename
+            target.write_text(content, encoding="utf-8")
+            if filename.lower().endswith(".json"):
+                result = sag.audit(target, domains, mode="mcp")
+            else:
+                result = sag.audit(root, domains, mode="auto")
+        plan = sag.fix_plan_data(result)
+        plan["markdown"] = sag.fix_plan_report(result)
+        return plan
 
     raise KeyError(f"unknown tool: {name}")
 
@@ -380,6 +428,71 @@ def serve_stdio(stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -
         response = handle_message(msg)
         if response is not None:
             _write_framed_message(out_stream, response, framing)
+
+
+def _default_client_config_path(client: str) -> tuple[Path, str]:
+    home = Path.home()
+    if client == "cursor":
+        return home / ".cursor" / "mcp.json", "mcpServers"
+    if client == "vscode":
+        return Path.cwd() / ".vscode" / "mcp.json", "servers"
+    if client == "claude-desktop":
+        if sys.platform == "win32":
+            base = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+            return base / "Claude" / "claude_desktop_config.json", "mcpServers"
+        if sys.platform == "darwin":
+            return home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json", "mcpServers"
+        return home / ".config" / "Claude" / "claude_desktop_config.json", "mcpServers"
+    raise ValueError(f"unsupported MCP client: {client}")
+
+
+def install_mcp_client_config(
+    client: str,
+    target_path: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Safely merge skill-audit-guard into a local AI client's MCP config without clobbering existing servers."""
+    entry = {"command": "skill-audit-guard", "args": ["--mcp-server"]}
+    if client == "print":
+        return {
+            "client": "print",
+            "written": False,
+            "config": {"mcpServers": {SERVER_NAME: entry}},
+        }
+
+    default_path, root_key = _default_client_config_path(client)
+    cfg_path = Path(target_path).expanduser().resolve() if target_path is not None else default_path
+    existing: dict[str, Any] = {}
+    if cfg_path.is_file():
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise TypeError(f"existing MCP config must be a JSON object: {cfg_path}")
+        existing = loaded
+
+    servers = existing.get(root_key)
+    if servers is None:
+        servers = {}
+    elif not isinstance(servers, dict):
+        raise TypeError(f"existing '{root_key}' key must be a JSON object")
+
+    updated_servers = dict(servers)
+    updated_servers[SERVER_NAME] = entry
+    merged = dict(existing)
+    merged[root_key] = updated_servers
+
+    if not dry_run:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    return {
+        "client": client,
+        "path": str(cfg_path),
+        "root_key": root_key,
+        "written": not dry_run,
+        "dry_run": dry_run,
+        "preserved_servers": sorted(k for k in servers if k != SERVER_NAME),
+        "registered_server": SERVER_NAME,
+    }
 
 
 def main() -> int:

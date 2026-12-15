@@ -48,6 +48,8 @@ jobs:
         run: python -m benchmarks.supply_chain_60
       - name: Runtime escape, config tampering & IMDS suite (50 cases)
         run: python -m benchmarks.v33_50rule_suite
+      - name: DNS tunnel & browser session hijack suite (30 cases)
+        run: python -m benchmarks.v34_remediation_suite
       - name: Hybrid static vs baseline judge check
         run: python -m benchmarks.hybrid_triage --judge-mode offline-baseline
       - name: Validate pre-commit manifest

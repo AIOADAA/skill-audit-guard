@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.4.0
+
+- Added **`--format fix-plan`** (`fix_plan_data` / `fix_plan_report`, 9th output format): generates a prioritized (`P0`/`P1`), zero-leak Markdown remediation checklist grouped by rule with exact `file:line` locations, OWASP/CWE standards, actionable fixes, and verification commands.
+- Added **`--install-mcp cursor|claude-desktop|vscode|print`** (+ `--install-mcp-target`, `--dry-run`): non-destructive JSON-preserving auto-installer that registers `skill-audit-guard` as an MCP server without clobbering existing `mcpServers` entries.
+- Added **`generate_fix_plan`** as the 5th built-in tool in `mcp_server.py` (`--mcp-server`).
+- Added 2 new rules (**52 Built-in Rules**): `dns-tunnel-exfil` (`BLOCK`, OWASP LLM02/LLM06, CWE-200) for covert DNS exfiltration (`dig`/`nslookup`/`host` with command/env interpolation) and `browser-session-hijack` (`BLOCK`, OWASP LLM02/LLM06, CWE-522) for browser credential/session DB reads (`key4.db`, `logins.json`, `Web Data`, `Network/Cookies`, `Local Storage/leveldb`) and `--remote-debugging-port=`.
+- Added 30-case `benchmarks/v34_remediation_suite.py` (`30/30`, F1 `1.000`), bringing total CI-gated labeled suites to **380/380** and unit tests to **145 PASS + 15 subtests**.
+
 ## v3.3.0
 
 - **Milestone 50 Built-in Rules · 350/350 Labeled Benchmark Cases · Zero External Dependencies.**
