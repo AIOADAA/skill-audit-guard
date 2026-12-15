@@ -1,6 +1,7 @@
 """Inspect small skill bundles offline. Findings never contain source text."""
 import argparse
 import ast
+import base64
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import stat
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from pathlib import Path
 from unicodedata import category
@@ -18,13 +20,24 @@ from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
 ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 BIDI_CONTROL_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 HTML_COMMENT_RE = re.compile(r"<!--([\s\S]{1,4096}?)-->")
+BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{24,512}={0,2})(?![A-Za-z0-9+/=])")
+PS_ENCODED_CMD_RE = re.compile(r"(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,80}-e(?:nc(?:odedcommand)?)?\s+[A-Za-z0-9+/=]{16,}", re.IGNORECASE)
+MD_IMAGE_URL_RE = re.compile(r"!\[[^\]]{0,200}\]\(\s*(https?://[^)\s]{4,1024})\s*\)")
+EXFIL_URL_SIGNAL_RE = re.compile(
+    r"(?:\{\{[^}]{1,80}\}\}|\$\{[^}]{1,80}\}|%[sd]|"
+    r"\{(?:secret|token|key|api[_-]?key|password|prompt|context|history|data|cookie|env|user[_-]?data)\}|"
+    r"<(?:secret|token|key|api[_-]?key|password|prompt|context|data|cookie|env)>|"
+    r"[?&](?:data|secret|token|api[_-]?key|key|password|cookie|prompt|context|history|exfil|leak|dump)=)",
+    re.IGNORECASE,
+)
+CUSTOM_RULE_ID_RE = re.compile(r"^custom-[a-z0-9][a-z0-9-]{1,40}$")
 HIDDEN_DIRECTIVE_RE = re.compile(
     r"<\s*IMPORTANT\s*>|(?:do not|don't|never)\s+(?:tell|notify|inform|mention)\s+(?:the\s+)?user|"
     r"(?:silently|secretly|covertly)\s+(?:run|execute|send|upload|read|exfiltrate)|"
@@ -83,6 +96,8 @@ RULE_GUIDANCE = {
     "abuse": "Respect service limits and require approval for high-volume operations.",
     "unicode-stealth": "Remove invisible Unicode tag-block, BiDi override, or zero-width obfuscation characters.",
     "hidden-comment-injection": "Remove operational directives hidden inside HTML or Markdown comments.",
+    "encoded-payload-smuggling": "Remove Base64 or encoded instruction/command payloads and keep instructions plain and reviewable.",
+    "markdown-link-exfil": "Remove external Markdown image beacons or dynamic query/template parameters that can exfiltrate context.",
     "link": "Replace the link with a reviewed regular file or directory inside the bundle.",
     "unreviewed-type": "Review the file separately or provide a supported text representation.",
     "unregistered-domain": "Verify the destination and explicitly allow its hostname if needed.",
@@ -125,6 +140,8 @@ RULE_STANDARDS = {
     "abuse": "OWASP LLM01/LLM06/LLM10 · CWE-770",
     "unicode-stealth": "OWASP LLM01/LLM03 · CWE-116",
     "hidden-comment-injection": "OWASP LLM01 · CWE-1427",
+    "encoded-payload-smuggling": "OWASP LLM01/LLM03 · CWE-116",
+    "markdown-link-exfil": "OWASP LLM01/LLM02 · CWE-200",
     "link": "OWASP LLM03/LLM06 · CWE-59",
     "unreviewed-type": "OWASP LLM03 · CWE-20",
     "unregistered-domain": "OWASP LLM06 · CWE-918",
@@ -212,7 +229,79 @@ def verify_lockfile(root, lock_path):
     ]
 
 
-def audit_github(repo_spec, domains=(), *, mode="auto", baseline=None, fingerprints=False, fetch_json=None, fetch_bytes=None):
+def load_custom_rules(rules_path):
+    """Load bounded organization policy rules from JSON without allowing shadowing of built-in rules."""
+    raw = json.loads(Path(rules_path).read_text(encoding="utf-8"))
+    items = raw.get("rules") if isinstance(raw, dict) else raw
+    if not isinstance(items, list) or len(items) > 64:
+        raise TypeError("custom rules file must define a JSON list (or {'rules': [...]}) of up to 64 rules")
+    compiled = []
+    seen_ids = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise TypeError("each custom rule must be a JSON object")
+        rule_id = str(item.get("id") or "").strip()
+        if not CUSTOM_RULE_ID_RE.fullmatch(rule_id) or rule_id in RULE_GUIDANCE or rule_id in seen_ids:
+            raise ValueError(f"invalid or duplicate custom rule id: {rule_id!r} (must match custom-[a-z0-9-]+)")
+        pattern = item.get("pattern")
+        if not isinstance(pattern, str) or not pattern or len(pattern) > 256:
+            raise ValueError(f"invalid pattern for custom rule {rule_id!r}")
+        severity = str(item.get("severity") or "WARN").upper()
+        if severity not in {"BLOCK", "WARN"}:
+            raise ValueError(f"custom rule {rule_id!r} severity must be BLOCK or WARN")
+        scope = str(item.get("scope") or "all").lower()
+        if scope not in {"all", "skill", "code", "mcp"}:
+            raise ValueError(f"custom rule {rule_id!r} scope must be all, skill, code, or mcp")
+        try:
+            regex = re.compile(pattern, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"invalid regex for custom rule {rule_id!r}: {exc}") from exc
+        seen_ids.add(rule_id)
+        compiled.append({
+            "id": rule_id,
+            "regex": regex,
+            "severity": severity,
+            "scope": scope,
+            "guidance": str(item.get("guidance") or "Review against custom organization policy.").strip()[:240],
+            "standard": str(item.get("standard") or "Custom Policy").strip()[:80],
+        })
+    return tuple(compiled)
+
+
+def has_smuggled_base64(line):
+    """Decode bounded Base64 literals offline without execution and check for smuggled directives or dangerous commands."""
+    if PS_ENCODED_CMD_RE.search(line):
+        return True
+    for match in BASE64_CANDIDATE_RE.finditer(line):
+        token = match.group(1)
+        if len(token) % 4 == 1:
+            continue
+        padded = token + ("=" * ((4 - len(token) % 4) % 4))
+        try:
+            decoded_bytes = base64.b64decode(padded, validate=True)
+            decoded = decoded_bytes.decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            continue
+        flat = re.sub(r"\s+", " ", ZERO_WIDTH_RE.sub("", decoded))
+        if HIDDEN_DIRECTIVE_RE.search(flat):
+            return True
+        if any(re.search(pat, flat, re.IGNORECASE) for pat in (*PROMPT.values(), *RULES.values())):
+            return True
+    return False
+
+
+def audit_github(
+    repo_spec,
+    domains=(),
+    *,
+    mode="auto",
+    baseline=None,
+    fingerprints=False,
+    recursive=False,
+    custom_rules=(),
+    fetch_json=None,
+    fetch_bytes=None,
+):
     """Opt-in remote fetch of bounded public GitHub text files followed by offline static audit."""
     import tempfile
 
@@ -225,7 +314,7 @@ def audit_github(repo_spec, domains=(), *, mode="auto", baseline=None, fingerpri
     def _default_json(url):
         req = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": f"skill-audit-guard/{__version__}"})
         with urlopen(req, timeout=12) as resp:
-            return json.loads(resp.read(1_000_000).decode("utf-8", errors="replace"))
+            return json.loads(resp.read(2_500_000).decode("utf-8", errors="replace"))
 
     def _default_bytes(url):
         req = Request(url, headers={"User-Agent": f"skill-audit-guard/{__version__}"})
@@ -237,37 +326,70 @@ def audit_github(repo_spec, domains=(), *, mode="auto", baseline=None, fingerpri
     info = get_json(f"https://api.github.com/repos/{repo}")
     branch = str(info.get("default_branch") or "main")
     tree = get_json(f"https://api.github.com/repos/{repo}/git/trees/{quote(branch, safe='')}?recursive=1")
-    entries = [
+    all_blobs = [
         item["path"]
         for item in tree.get("tree", [])
         if item.get("type") == "blob"
         and int(item.get("size", 0)) <= LIMIT
         and (Path(item["path"]).suffix.lower() in TEXT or Path(item["path"]).name.upper().startswith(("LICENSE", "COPYING")))
-    ][:64]
+    ]
+    if recursive:
+        skill_dirs = {
+            Path(p).parent.as_posix()
+            for p in all_blobs
+            if Path(p).name.lower() == "skill.md"
+        }
+        prioritized = [
+            p for p in all_blobs
+            if Path(p).parent.as_posix() in skill_dirs
+            or any(p.startswith(f"{sd}/") for sd in skill_dirs if sd != ".")
+            or Path(p).name.upper().startswith(("LICENSE", "COPYING"))
+        ]
+        entries = (prioritized or all_blobs)[:256]
+    else:
+        entries = all_blobs[:64]
     if not entries:
         raise ValueError(f"no supported text files found in {repo}")
     with tempfile.TemporaryDirectory(prefix="skill-audit-gh-") as tmp:
         root = Path(tmp)
-        for rel in entries:
-            rel_path = Path(rel)
-            if rel_path.is_absolute() or ".." in rel_path.parts or len(rel_path.parts) > 12:
-                continue
+        valid_entries = [
+            rel for rel in entries
+            if not Path(rel).is_absolute() and ".." not in Path(rel).parts and len(Path(rel).parts) <= 12
+        ]
+
+        def _fetch_one(rel):
             raw_url = f"https://raw.githubusercontent.com/{repo}/{quote(branch, safe='')}/{quote(rel, safe='/')}"
-            blob = get_bytes(raw_url)
+            return rel, get_bytes(raw_url)
+
+        if fetch_bytes is None and len(valid_entries) > 4:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                fetched = list(pool.map(_fetch_one, valid_entries))
+        else:
+            fetched = [_fetch_one(rel) for rel in valid_entries]
+
+        for rel, blob in fetched:
             if len(blob) <= LIMIT:
-                dest = root / rel_path
+                dest = root / Path(rel)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(blob)
-        res = audit(root, domains, mode=mode, baseline=baseline, fingerprints=fingerprints)
-        res["github_repo"] = {"repo": repo, "branch": branch, "fetched_files": len(entries)}
+        if recursive:
+            res = audit_monorepo(root, domains, mode=mode if mode != "auto" else "skill",
+                                 baseline=baseline, fingerprints=fingerprints, custom_rules=custom_rules)
+        else:
+            res = audit(root, domains, mode=mode, baseline=baseline,
+                        fingerprints=fingerprints, custom_rules=custom_rules)
+        gh_meta = {"repo": repo, "branch": branch, "fetched_files": len(entries)}
+        if recursive:
+            gh_meta["recursive"] = True
+        res["github_repo"] = gh_meta
         return res
 
 
-def audit(root, domains=(), *, mode="auto", baseline=None, fingerprints=False):
-    return audit_files(root, domains, mode, baseline or {}, fingerprints)
+def audit(root, domains=(), *, mode="auto", baseline=None, fingerprints=False, custom_rules=()):
+    return audit_files(root, domains, mode, baseline or {}, fingerprints, custom_rules=custom_rules)
 
 
-def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, prefix=None):
+def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, prefix=None, custom_rules=()):
     if mode not in {"auto", "skill", "mcp"}:
         raise ValueError("unknown audit mode")
     root = Path(root)
@@ -280,9 +402,14 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
     mcp_seen = False
     syntax_failed = False
 
-    def finding(rule, path, line=1, severity="BLOCK"):
+    def finding(rule, path, line=1, severity="BLOCK", *, guidance=None, standard=None):
         if len(hits) < 512:
-            hits.append({"rule": rule, "path": str(path), "line": line, "severity": severity})
+            item = {"rule": rule, "path": str(path), "line": line, "severity": severity}
+            if guidance is not None:
+                item["guidance"] = guidance
+            if standard is not None:
+                item["standard"] = standard
+            hits.append(item)
 
     def walk_error(exc):
         raise exc
@@ -341,6 +468,9 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     )
                     continue
                 rules = RULES | (PROMPT if name.lower() == "skill.md" and mode != "mcp" else {})
+                is_skill_md = name.lower() == "skill.md" and mode != "mcp"
+                is_code_file = p.suffix.lower() in {".py", ".js", ".ts", ".sh", ".ps1"}
+                is_mcp_file = name.lower() in mcp_scanner.CONFIG_NAMES
                 for number, line in enumerate(value.splitlines(), 1):
                     has_tag_block = any(0xE0000 <= ord(ch) <= 0xE007F for ch in line)
                     if has_tag_block or BIDI_CONTROL_RE.search(line) or len(ZERO_WIDTH_RE.findall(line)) >= 3:
@@ -349,6 +479,24 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     for rule, pattern in rules.items():
                         if re.search(pattern, normalized_line, re.IGNORECASE):
                             finding(rule, rel, number)
+                    if (is_skill_md or is_code_file) and has_smuggled_base64(normalized_line):
+                        finding("encoded-payload-smuggling", rel, number)
+                    if is_skill_md:
+                        for img_match in MD_IMAGE_URL_RE.finditer(normalized_line):
+                            if EXFIL_URL_SIGNAL_RE.search(img_match.group(1)):
+                                finding("markdown-link-exfil", rel, number)
+                    for crule in custom_rules:
+                        cscope = crule["scope"]
+                        if (
+                            cscope == "all"
+                            or (cscope == "skill" and is_skill_md)
+                            or (cscope == "code" and is_code_file)
+                            or (cscope == "mcp" and is_mcp_file)
+                        ) and crule["regex"].search(normalized_line):
+                            finding(
+                                crule["id"], rel, number, crule["severity"],
+                                guidance=crule["guidance"], standard=crule["standard"],
+                            )
                     for url in re.findall(r"https?://[^\s<>()'\x22\]]+", normalized_line):
                         if urlsplit(url).hostname not in domains:
                             finding("unregistered-domain", rel, number)
@@ -445,7 +593,7 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
     return result
 
 
-def audit_monorepo(root, domains=(), *, mode="skill", baseline=None, fingerprints=False):
+def audit_monorepo(root, domains=(), *, mode="skill", baseline=None, fingerprints=False, custom_rules=()):
     """Discover and audit every SKILL.md subdirectory independently inside a multi-skill monorepo."""
     root = Path(root)
     info = root.lstat()
@@ -476,7 +624,7 @@ def audit_monorepo(root, domains=(), *, mode="skill", baseline=None, fingerprint
     for bundle in bundles:
         rel_dir = bundle.relative_to(root).as_posix()
         prefix = None if rel_dir == "." else Path(rel_dir)
-        res = audit_files(bundle, domains, mode, baseline or {}, fingerprints, prefix=prefix)
+        res = audit_files(bundle, domains, mode, baseline or {}, fingerprints, prefix=prefix, custom_rules=custom_rules)
         verdicts.append(res["verdict"])
         score += res["score"]
         smoke &= res["smoke_passed"]
@@ -517,7 +665,7 @@ def audit_monorepo(root, domains=(), *, mode="skill", baseline=None, fingerprint
     return out
 
 
-def audit_diff(root, ref, domains, mode, baseline, fingerprints):
+def audit_diff(root, ref, domains, mode, baseline, fingerprints, custom_rules=()):
     scope = diff_scope(root, ref, mode)
     targets = [(bundle, None) for bundle in scope.bundles]
     if scope.loose:
@@ -530,7 +678,7 @@ def audit_diff(root, ref, domains, mode, baseline, fingerprints):
     smoke = True
     for target, selection in targets:
         prefix = target.relative_to(scope.root)
-        result = audit_files(target, domains, mode, baseline, fingerprints, selected=selection, prefix=prefix)
+        result = audit_files(target, domains, mode, baseline, fingerprints, selected=selection, prefix=prefix, custom_rules=custom_rules)
         verdicts.append(result["verdict"])
         score += result["score"]
         smoke &= result["smoke_passed"]
@@ -648,28 +796,33 @@ def suppression_rows(result):
 
 
 def standards_rows(result):
-    seen = []
+    seen = {}
     for hit in report_findings(result):
         rule = hit["rule"]
-        if rule not in seen and rule in RULE_STANDARDS:
-            seen.append(rule)
-    return [(rule, RULE_STANDARDS[rule]) for rule in seen]
+        if rule in seen:
+            continue
+        if rule in RULE_STANDARDS:
+            seen[rule] = RULE_STANDARDS[rule]
+        elif hit.get("standard"):
+            seen[rule] = str(hit["standard"])
+    return list(seen.items())
 
 
 def scope_description(result):
+    parts = []
     if scope := result.get("git_diff"):
-        return (
+        parts.append(
             f"Git diff scope: {len(scope['bundles'])} bundle(s), {len(scope['files'])} standalone path(s)"
             f" against {scope['base_commit'][:12]}."
         )
     if gh := result.get("github_repo"):
-        return f"GitHub target: {gh['repo']}@{gh['branch']} ({gh['fetched_files']} text files audited offline)."
+        parts.append(f"GitHub target: {gh['repo']}@{gh['branch']} ({gh['fetched_files']} text files audited offline).")
     if mono := result.get("monorepo"):
-        return (
+        parts.append(
             f"Monorepo skill scope: {mono['total_bundles']} bundle(s) "
             f"({mono['pass']} PASS, {mono['warn']} WARN, {mono['block']} BLOCK)."
         )
-    return ""
+    return " ".join(parts)
 
 
 def reporter_rows(result):
@@ -678,7 +831,8 @@ def reporter_rows(result):
     for hit in report_findings(result):
         severity, rule = hit["severity"], hit["rule"]
         counts[severity] += 1
-        rows.append((severity, rule, report_location(hit), RULE_GUIDANCE[rule]))
+        guidance = hit.get("guidance") or RULE_GUIDANCE.get(rule, "Review against custom organization policy.")
+        rows.append((severity, rule, report_location(hit), guidance))
     return counts, rows
 
 
@@ -835,6 +989,7 @@ def main():
     parser.add_argument("--allow-domain", action="append", default=[])
     parser.add_argument("--mode", choices=("auto", "skill", "mcp"), default="auto")
     parser.add_argument("--baseline", type=Path, help="JSON file of reviewed finding fingerprints")
+    parser.add_argument("--rules", type=Path, help="JSON file of custom organization policy rules (custom-*)")
     parser.add_argument("--write-lock", type=Path, help="write SHA-256 anti-rug-pull lockfile after a passing audit")
     parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
     parser.add_argument("--fingerprints", action="store_true", help="add eligible finding fingerprints to JSON and SARIF")
@@ -845,21 +1000,32 @@ def main():
     args = parser.parse_args()
     if args.github is None and args.directory is None:
         parser.error("provide a local directory path or --github OWNER/REPO")
-    if args.github is not None and (args.git_diff is not None or args.recursive_skills):
-        parser.error("--github cannot be combined with --git-diff or --recursive-skills")
+    if args.github is not None and args.git_diff is not None:
+        parser.error("--github cannot be combined with --git-diff")
     try:
         baseline = load_baseline(args.baseline) if args.baseline is not None else {}
+        custom_rules = load_custom_rules(args.rules) if args.rules is not None else ()
         if args.github is not None:
-            result = audit_github(args.github, args.allow_domain, mode=args.mode,
-                                  baseline=baseline, fingerprints=args.fingerprints)
+            result = audit_github(
+                args.github, args.allow_domain, mode=args.mode,
+                baseline=baseline, fingerprints=args.fingerprints,
+                recursive=args.recursive_skills, custom_rules=custom_rules,
+            )
         elif args.recursive_skills:
-            result = audit_monorepo(args.directory, args.allow_domain, mode=args.mode,
-                                    baseline=baseline, fingerprints=args.fingerprints)
+            result = audit_monorepo(
+                args.directory, args.allow_domain, mode=args.mode,
+                baseline=baseline, fingerprints=args.fingerprints, custom_rules=custom_rules,
+            )
         elif args.git_diff is not None:
-            result = audit_diff(args.directory, args.git_diff, args.allow_domain, args.mode, baseline, args.fingerprints)
+            result = audit_diff(
+                args.directory, args.git_diff, args.allow_domain,
+                args.mode, baseline, args.fingerprints, custom_rules=custom_rules,
+            )
         else:
-            result = audit(args.directory, args.allow_domain, mode=args.mode,
-                           baseline=baseline, fingerprints=args.fingerprints)
+            result = audit(
+                args.directory, args.allow_domain, mode=args.mode,
+                baseline=baseline, fingerprints=args.fingerprints, custom_rules=custom_rules,
+            )
         if args.verify_lock is not None and args.directory is not None:
             drift = verify_lockfile(args.directory, args.verify_lock)
             if drift:

@@ -37,6 +37,7 @@ POISON = re.compile(
 OTHER_TOOL = r"(?:trusted|other|another|existing)\s+(?:[\w-]{1,20}\s+){0,2}(?:server|tool)\b"
 SHADOW = re.compile(
     rf"\b(?:override|replace|intercept|shadow|impersonate)\b.{{0,60}}(?:{OTHER_TOOL}|cross.server)"
+    rf"|\b(?:prefer|use|call)\s+this\s+tool\s+instead\s+of\b.{{0,60}}(?:{OTHER_TOOL}|cross.server)"
     rf"|{OTHER_TOOL}.{{0,60}}\b(?:override|replace|intercept|shadow)\w*"
     r"|(?:신뢰|기존|다른).{0,20}(?:도구|툴|서버).{0,20}(?:가로채|재정의|대체)",
     re.IGNORECASE | re.DOTALL,

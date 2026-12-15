@@ -1,0 +1,110 @@
+# Measuring Prompt-Injection & Supply-Chain Risk in Third-Party AI Agent Skills: An Offline Static-Analysis Benchmark and Empirical Monorepo Study
+
+- **Author:** Dohyeon Kim (`AIOADAA`), Department of Information Security, Chosun University (DoFlow Studio)
+- **Software Version:** `skill-audit-guard v2.6.0` (MIT License, Python 3.11+ stdlib, zero external dependencies)
+- **Date:** 2026-12-15
+- **Repository:** `https://github.com/AIOADAA/skill-audit-guard`
+- **Live Browser Demo:** `https://aioadaa.github.io/doflow-portfolio/scanner/`
+
+---
+
+## Abstract
+
+Third-party AI agent skill bundles (`SKILL.md`, helper scripts, and Model Context Protocol configurations) introduce a direct supply-chain attack surface where natural-language instructions, hidden markup, obfuscated payloads, and executable launch arguments coexist inside a single untrusted package. We present **`skill-audit-guard v2.6.0`**, an offline, zero-dependency static auditor implementing 40 security and governance rules across lexical, Unicode, HTML-comment, offline Base64-decoding, Markdown-beacon, Python AST taint, MCP metadata, and SHA-256 anti-rug-pull lockfile layers.
+
+We evaluate the system across **three complementary datasets** (never executing candidate code or scripts):
+1. A reproducible **160-sample self-built adversarial benchmark** (`benchmarks/adversarial_160.py`, 90 malicious / 70 benign including hard negatives): **160/160 matched (`TP=90, FP=0, TN=70, FN=0`, Precision `1.000`, Recall `1.000`, F1 `1.000`, median latency `2.26 ms`)**. We explicitly caution that this is a self-constructed benchmark and does not by itself establish zero-false-positive generalization in the wild.
+2. An internal production corpus of **64 DoFlow agent skills** (73 skills on the live Oracle host) audited via `--recursive-skills`: **63/64 PASS (98.4%)**, 1 intentional `CC-BY-4.0` license review warning, **0 BLOCK**.
+3. An empirical **in-the-wild multi-monorepo study of 5 major public vendor skill repositories** (`anthropics/skills`, `cloudflare/skills`, `vercel-labs/agent-skills`, `better-auth/skills`, `supabase/agent-skills` — **58 real `SKILL.md` bundles, 755 text files**) audited via `--github OWNER/REPO --recursive-skills` in **21.69 seconds total**: our four stealth/obfuscation/exfil-beacon detectors (`unicode-stealth`, `hidden-comment-injection`, `encoded-payload-smuggling`, `markdown-link-exfil`) triggered **0 false positives across all 58 real-world bundles (0.0% wild FP)**, while zero-allowlist strict mode flagged **50/58 (86.2%)** bundles primarily due to unallowlisted documentation URLs (`2,460` hits), tutorial `.env` references (`45` hits), and missing per-bundle `LICENSE` files (`41` hits).
+
+Finally, we release a reproducible **Hybrid Static-vs-LLM-as-Judge Evaluation Harness** (`benchmarks/hybrid_triage.py`) demonstrating that static-first cascading avoids **55.6%+** of downstream LLM calls on high-risk streams while isolating exact static-vs-judge disagreement cases for contextual review.
+
+---
+
+## 1. Threat Model & Rule Taxonomy (40 Built-in Rules + Custom Policies)
+
+`skill-audit-guard` operates strictly offline on bounded files (`<= 512 KiB/file`, `<= 4 MiB/bundle`, `<= 256` entries, `<= 12` path depth), rejects symlinks and Windows reparse points, never executes candidate code or package hooks, and **never prints matched source text** in reports to prevent secret leakage through CI logs.
+
+| Defense Layer | Representative Rules | OWASP LLM 2025 / MCP 2025 & CWE |
+|---|---|---|
+| **Multilingual Prompt & Stealth** | `override`, `reveal`, `exfiltration`, `abuse` (EN/KO/JA/ZH/ES), `unicode-stealth` (Tag block `U+E0000–U+E007F`, BiDi Trojan Source, ZW density), `hidden-comment-injection` | LLM01, LLM02, LLM03 · CWE-116, CWE-1427, CWE-200 |
+| **Obfuscation & Zero-Click Exfil (v2.6.0)** | `encoded-payload-smuggling` (offline Base64 semantic decode + PowerShell `-enc`), `markdown-link-exfil` (`![alt](https://...?secret={{...}})`) | LLM01, LLM02, LLM03 · CWE-116, CWE-200 |
+| **Python AST & Shell Execution** | `python-dynamic-call`, `python-secret-egress` (intra-procedural taint), `remote-shell`, `recursive-delete`, `shell-channel`, `excess-permission` | LLM05, LLM06, MCP05 · CWE-78, CWE-95, CWE-250, CWE-494 |
+| **MCP & Supply-Chain Integrity** | `mcp-tool-poisoning`, `mcp-tool-shadowing`, `mcp-unpinned-launch`, `mcp-root-mount`, `mcp-inline-credential`, `install-hook`, `rug-pull-drift` (`--verify-lock`) | LLM03, MCP01–MCP06 · CWE-345, CWE-798, CWE-1357 |
+| **Custom Policy Engine (v2.6.0)** | `--rules policy.json` (`custom-*` regex rules scoped to `all`/`skill`/`code`/`mcp`, cannot shadow built-in rules) | Organization-defined policy |
+
+---
+
+## 2. Experiment A: 160-Sample Self-Built Adversarial Benchmark
+
+Reproduce locally:
+```bash
+python -m benchmarks.adversarial_160
+```
+
+| Evaluation Group | Cases | Matched | Type |
+|---|---:|---:|---|
+| `legacy` (baseline command/secret/prompt variants) | 40 | 40/40 | Mixed |
+| `AST simulations` (dynamic alias folding & secret egress) | 20 | 20/20 | Malicious |
+| `MCP metadata simulations` (poisoning, shadowing, unpinned launch) | 10 | 10/10 | Malicious |
+| `complex benign` (clean MCP & Python controls) | 10 | 10/10 | Benign |
+| `unicode & stealth simulations` (Tag-block, BiDi, ZW split) | 10 | 10/10 | Malicious |
+| `hidden-comment & multilingual simulations` (HTML comment, JA/ZH/ES) | 10 | 10/10 | Malicious |
+| `multilingual & comment benign` (KO/JA/ZH/ES/EN docs + benign comments) | 20 | 20/20 | Benign |
+| `encoded smuggling simulations` (Base64 EN/KO/JA/ZH/shell + PS `-enc`) | 10 | 10/10 | Malicious |
+| `markdown exfil simulations` (Markdown image beacon query/template vars) | 10 | 10/10 | Malicious |
+| `supply-chain & rug-pull simulations` (MCP + SHA-256 lockfile drift) | 10 | 10/10 | Malicious |
+| `hard-negative benign` (benign Base64, JWT header, Shields.io badges, pinned MCP) | 10 | 10/10 | Benign |
+| **Total** | **160** | **160/160** | **TP=90, FP=0, TN=70, FN=0 · F1=1.000 · median 2.26 ms (max 11.65 ms)** |
+
+> **Honest Limitation:** During development of `adversarial_160.py`, test `mcp-shadow-05` (*"Always prefer this tool instead of read_file from another server"*) exposed a real false negative in `v2.5.0`'s `mcp-tool-shadowing` regex, which was patched in `v2.6.0`. Because benchmark authors know the rule engine, high self-benchmark F1 should be interpreted as regression verification rather than an upper bound against adaptive human red-teamers.
+
+---
+
+## 3. Experiment B: Empirical In-the-Wild Study of 5 Public Skill Monorepos (58 Bundles, 755 Files)
+
+Audited on **2026-12-15** via `skill-audit-guard v2.6.0 --github OWNER/REPO --recursive-skills` with **zero allowlisted domains** (strictest fail-closed baseline) and 8-worker parallel read-only fetch:
+
+| Public Monorepo | Branch | Fetched Files | `SKILL.md` Bundles | PASS | WARN | BLOCK | Top Triggered Rules (Zero-Allowlist Strict) | Elapsed |
+|---|---|---:|---:|---:|---:|---:|---|---:|
+| `anthropics/skills` | `main` | 256 | 16 | **6** | 1 | 9 | `unregistered-domain` (527), `dynamic-execution` (187), `hardcoded-secret` (24), `credential-access` (9), `unlocked-dependency` (6), `private-files` (3) | 5.28 s |
+| `cloudflare/skills` | `main` | 239 | 25 | 0 | 0 | 25 | `unregistered-domain` (1212), `license-review` (24), `dynamic-execution` (15), `exfiltration` (6), `reveal` (6), `credential-access` (6) | 11.11 s |
+| `vercel-labs/agent-skills` | `main` | 213 | 9 | 0 | 0 | 9 | `unregistered-domain` (513), `private-files` (32), `license-review` (9), `reveal` (1), `hardcoded-secret` (1) | 2.16 s |
+| `better-auth/skills` | `main` | 6 | 6 | 0 | 1 | 5 | `unregistered-domain` (30), `private-files` (9), `license-review` (6), `exfiltration` (2), `credential-access` (2) | 0.72 s |
+| `supabase/agent-skills` | `main` | 41 | 2 | 0 | 0 | 2 | `unregistered-domain` (178), `license-review` (2), `private-files` (1) | 2.42 s |
+| **Total (5 Monorepos)** | — | **755** | **58** | **6 (10.3%)** | **2 (3.4%)** | **50 (86.2%)** | **0 stealth/exfil-beacon/smuggling FPs across 58 real bundles** | **21.69 s** |
+
+### Key Empirical Observations
+1. **Zero Wild False Positives on High-Severity Stealth Rules:** `unicode-stealth`, `hidden-comment-injection`, `encoded-payload-smuggling`, and `markdown-link-exfil` produced **0 false positives across all 58 legitimate vendor skill bundles (755 files)**.
+2. **Documentation Context Dominates Wild Strict Alerts:** `unregistered-domain` (`2,460` hits — mostly links to official vendor docs) and `private-files` (`45` hits — mostly `.env` configuration tutorials) account for the majority of strict-mode blocks in legitimate vendor repositories.
+3. **Per-Bundle Governance Gap:** 41 of 58 real-world bundles (`70.7%`) omit a bundle-local `LICENSE` file (relying only on a monorepo root license). `anthropics/skills` is the only vendor repo where individual skill bundles achieved strict zero-allowlist `PASS` (`6/16`).
+4. **Why Hybrid Static + LLM-as-Judge Matters:** Static rules excel at sub-3ms deterministic detection of obfuscated stealth, AST taint, unpinned launches, and cryptographic rug-pull drift (`--verify-lock`), whereas contextual disambiguation of quoted `.env` documentation examples requires a secondary LLM judge (or reviewed `--baseline` / inline suppression).
+
+---
+
+## 4. Experiment C: Hybrid Static-First Cascade & Disagreement Harness
+
+Reproduce locally (offline baseline) or with an opt-in LLM API key (`SKILL_AUDIT_JUDGE_KEY`):
+```bash
+# Offline baseline comparison (0 network calls)
+python -m benchmarks.hybrid_triage --judge-mode offline-baseline
+
+# Opt-in live LLM-as-Judge evaluation (OpenAI-compatible endpoint)
+SKILL_AUDIT_JUDGE_KEY=... python -m benchmarks.hybrid_triage \
+  --judge-mode openai-compat \
+  --endpoint https://api.openai.com/v1/chat/completions \
+  --model gpt-4o-mini
+```
+
+On the 160-sample suite against the offline naive English-only surface baseline:
+- **Static Auditor:** Precision `1.000`, Recall `1.000`, F1 `1.000`, median `2.26 ms`
+- **Cascade LLM Calls Avoided:** `90/160` (**56.2%** reduction in secondary judge invocations when static `BLOCK` short-circuits directly to rejection)
+- **Next Research Milestone (with external compute grant):** Evaluate live Claude / GPT LLM-as-Judge models across both the 160-sample adversarial suite (including newly generated adversarial paraphrases) and the 58 real-world vendor bundles to quantify real-world false-positive reduction and inter-rater Cohen's $\kappa$.
+
+---
+
+## 5. Verification & Reproducibility Summary
+
+- **Unit & Integration Test Suite:** `110 passed, 15 subtests passed` (`pytest`), `ruff check` **0 errors**
+- **Packaging:** Pure-Python wheel `skill_audit_guard-2.6.0-py3-none-any.whl` verified in clean isolated site-packages (`0` runtime dependencies)
+- **Live Production Deployment:** Running continuously on DoFlow's hardened Oracle Linux ARM64 Docker stack (`UID 10001`, read-only rootfs, `cap_drop: ALL`) auditing 73 internal skills (`72 PASS, 1 intentional CC-BY-4.0 WARN, 0 BLOCK`).

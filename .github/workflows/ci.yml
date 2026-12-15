@@ -38,6 +38,10 @@ jobs:
         run: python -m benchmarks.adversarial_80
       - name: Benchmark 120 cases
         run: python -m benchmarks.adversarial_120
+      - name: Benchmark 160 cases
+        run: python -m benchmarks.adversarial_160
+      - name: Hybrid static vs baseline judge check
+        run: python -m benchmarks.hybrid_triage --judge-mode offline-baseline
       - name: Validate pre-commit manifest
         run: pre-commit validate-manifest .pre-commit-hooks.yaml
       - name: Smoke-test the local action on an instruction bundle

@@ -43,6 +43,8 @@ jobs:
         run: python -m benchmarks.adversarial_80
       - name: Benchmark 120 cases
         run: python -m benchmarks.adversarial_120
+      - name: Benchmark 160 cases
+        run: python -m benchmarks.adversarial_160
       - name: Build sdist and wheel
         run: python -m build
       - name: Generate SHA-256 checksums

@@ -5,10 +5,22 @@ branding:
   color: green
 inputs:
   directory:
-    description: Path to the skill bundle in the checked-out repository.
+    description: Path to the skill bundle or monorepo root in the checked-out repository.
     required: true
   allow-domains:
     description: Allowed URL hostnames, one per line.
+    required: false
+    default: ''
+  recursive-skills:
+    description: Set to 'true' to discover and audit every nested SKILL.md bundle in a monorepo.
+    required: false
+    default: 'false'
+  rules:
+    description: Optional path to a JSON file of custom organization policy rules (custom-*).
+    required: false
+    default: ''
+  verify-lock:
+    description: Optional path to an approved SHA-256 lockfile for anti-rug-pull drift checks.
     required: false
     default: ''
 outputs:
@@ -29,6 +41,9 @@ runs:
         SCANNER_PATH: ${{ github.action_path }}
         AUDIT_DIRECTORY: ${{ inputs.directory }}
         AUDIT_ALLOW_DOMAINS: ${{ inputs.allow-domains }}
+        AUDIT_RECURSIVE_SKILLS: ${{ inputs.recursive-skills }}
+        AUDIT_RULES: ${{ inputs.rules }}
+        AUDIT_VERIFY_LOCK: ${{ inputs.verify-lock }}
       run: |
         if [[ -z "$AUDIT_DIRECTORY" ]]; then
           echo 'The directory input is required.' >&2
@@ -41,6 +56,15 @@ runs:
             args+=(--allow-domain="$domain")
           fi
         done <<< "$AUDIT_ALLOW_DOMAINS"
+        if [[ "$AUDIT_RECURSIVE_SKILLS" == "true" ]]; then
+          args+=(--recursive-skills)
+        fi
+        if [[ -n "$AUDIT_RULES" ]]; then
+          args+=(--rules="$AUDIT_RULES")
+        fi
+        if [[ -n "$AUDIT_VERIFY_LOCK" ]]; then
+          args+=(--verify-lock="$AUDIT_VERIFY_LOCK")
+        fi
         report_dir="$(mktemp -d "$RUNNER_TEMP/skill-audit-guard.XXXXXX")"
         report="$report_dir/results.sarif"
         status=0

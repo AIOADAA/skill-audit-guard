@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.6.0
+
+- Added `encoded-payload-smuggling` (`BLOCK`, OWASP LLM01/LLM03, CWE-116): offline semantic Base64 decode inspection (zero execution) and PowerShell `-EncodedCommand` detection for smuggled prompt injections and dangerous shell commands.
+- Added `markdown-link-exfil` (`BLOCK`, OWASP LLM01/LLM02, CWE-200): blocks zero-click Markdown image data-exfiltration beacons (`![alt](https://...?secret={{...}})`) while keeping static badges and screenshots clean.
+- Added custom organization policy rulesets (`--rules policy.json`) supporting up to 64 `custom-*` regex rules scoped to `all`, `skill`, `code`, or `mcp` without allowing shadowing of built-in rules.
+- Enabled `--github OWNER/REPO --recursive-skills` with bounded 8-worker stdlib parallel fetch (`ThreadPoolExecutor`) to audit entire public multi-skill monorepos offline in seconds.
+- Added `benchmarks/adversarial_160.py` (160 labeled samples: `160/160`, F1 `1.000`, median `2.26 ms`), `benchmarks/hybrid_triage.py` (Static vs. LLM-as-Judge agreement, Cohen's kappa, cascade cost reduction), and `docs/TECHNICAL_REPORT_2026.md` (5 live vendor monorepos / 58 real `SKILL.md` bundles empirical study).
+- Strengthened `mcp-tool-shadowing` in `analyzers/mcp_scanner.py` to catch cross-server preference hijacking (`prefer/use/call this tool instead of ... from another server`) and exposed `recursive-skills`, `rules`, and `verify-lock` inputs in `action.yml`.
+
 ## v2.5.0
 
 - Added `--recursive-skills` (`audit_monorepo`) to automatically discover and independently audit every nested `SKILL.md` bundle inside multi-skill monorepos (e.g., `anthropics/skills`, `vercel-labs/agent-skills`, `doflow-brain/skills/library`) with per-bundle summary metrics and prefixed SARIF/Markdown/HTML locations.

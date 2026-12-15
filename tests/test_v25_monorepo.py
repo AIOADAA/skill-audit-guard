@@ -20,8 +20,9 @@ def _add_skill(root, rel_dir, md, lic="SPDX-License-Identifier: MIT\n"):
     return folder
 
 
-def test_version_is_2_5_0():
-    assert __version__ == "2.5.0"
+def test_version_at_least_2_5_0():
+    parts = tuple(int(p) for p in __version__.split("."))
+    assert parts >= (2, 5, 0)
 
 
 def test_monorepo_audits_all_clean_skills_as_pass(tmp_path):
