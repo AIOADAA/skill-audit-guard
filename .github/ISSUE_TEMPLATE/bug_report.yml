@@ -1,0 +1,38 @@
+name: Bug Report / False Positive
+description: Report a bug, crash, or false positive / false negative in skill-audit-guard.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: skill-audit-guard version
+      placeholder: "3.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Issue category
+      options:
+        - False Positive (benign skill flagged)
+        - False Negative (malicious pattern missed)
+        - Crash / Parser error
+        - Reporter / SARIF / SBOM formatting
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal defanged reproduction
+      description: Paste a minimal, defanged SKILL.md or mcp.json snippet (never paste real credentials or live exploit targets).
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual output
+      placeholder: "Expected PASS (0 findings), got BLOCK (rule-id)"
+    validations:
+      required: true

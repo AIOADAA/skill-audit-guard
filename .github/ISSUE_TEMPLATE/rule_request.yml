@@ -1,0 +1,32 @@
+name: Detection Rule or Benchmark Request
+description: Propose a new static security rule, MCP check, or adversarial benchmark test case.
+title: "[Rule]: "
+labels: ["enhancement", "security"]
+body:
+  - type: input
+    id: rule_id
+    attributes:
+      label: Proposed rule ID
+      placeholder: "e.g. mcp-ssrf-redirect"
+    validations:
+      required: true
+  - type: dropdown
+    id: standard
+    attributes:
+      label: OWASP LLM / MCP Top 10 mapping
+      options:
+        - LLM01 Prompt Injection
+        - LLM02 Sensitive Information Disclosure
+        - LLM03 Supply Chain
+        - LLM05 Improper Output Handling
+        - LLM06 Excessive Agency
+        - MCP01-MCP10 Model Context Protocol
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Attack pattern & false-positive rationale
+      description: Provide a defanged malicious example AND a benign hard-negative example that must NOT match.
+    validations:
+      required: true
