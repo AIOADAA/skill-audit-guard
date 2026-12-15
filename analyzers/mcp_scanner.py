@@ -4,6 +4,7 @@ import ast
 import json
 import re
 from bisect import bisect_right
+from urllib.parse import urlsplit
 
 from .python_ast import tool_decorator, within_budget
 
@@ -51,6 +52,38 @@ VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?\Z")
 SECRET_KEY = re.compile(r"token|secret|password|api[_-]?key|authorization|credential", re.IGNORECASE)
 ENV_REFERENCE = re.compile(r"(?:Bearer\s+)?(?:\$\{(?:env:)?\w+\}|\$\w+|%\w+%|\$env:\w+)\Z", re.IGNORECASE)
 ROOT_MOUNT = re.compile(r"(?i)(?:/|[a-z]:[/\\])(?:$|[:,])")
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+WILDCARD_BIND_RE = re.compile(r"(?:^|[=\s:])0\.0\.0\.0(?::\d+)?(?:$|\b)")
+
+
+def insecure_transport_url(raw_url):
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return False
+    parsed = urlsplit(raw_url.strip())
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if host == "0.0.0.0":
+        return True
+    return bool(scheme in {"http", "ws"} and host and host not in LOOPBACK_HOSTS)
+
+
+def has_insecure_transport(server, args):
+    for key in ("url", "sseUrl", "endpoint", "baseUrl"):
+        if insecure_transport_url(server.get(key)):
+            return True
+    host_val = server.get("host")
+    if isinstance(host_val, str) and WILDCARD_BIND_RE.search(host_val.strip()):
+        return True
+    for arg in args:
+        if not isinstance(arg, str):
+            continue
+        if WILDCARD_BIND_RE.search(arg.strip()):
+            return True
+        if insecure_transport_url(arg):
+            return True
+        if "=" in arg and insecure_transport_url(arg.split("=", 1)[1]):
+            return True
+    return False
 
 
 def descriptions(text, line):
@@ -140,10 +173,14 @@ def inspect_config(text):
         if not all(isinstance(arg, str) for arg in args):
             yield "mcp-config-review", 1, "WARN"
             continue
-        if not (command.strip() or isinstance(server.get("url"), str) and server["url"].strip()):
+        if not (command.strip() or isinstance(server.get("url"), str) and server["url"].strip()
+                or isinstance(server.get("sseUrl"), str) and server["sseUrl"].strip()
+                or isinstance(server.get("endpoint"), str) and server["endpoint"].strip()):
             yield "mcp-config-review", 1, "WARN"
         if unpinned_npx(command, args):
             yield "mcp-unpinned-launch", 1, "BLOCK"
+        if has_insecure_transport(server, args):
+            yield "mcp-remote-transport", 1, "BLOCK"
         mounts = server.get("mounts", server.get("volumes", []))
         if isinstance(mounts, list):
             mount_sources = [mount.get("source", "") if isinstance(mount, dict) else mount for mount in mounts]

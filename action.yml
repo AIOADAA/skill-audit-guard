@@ -27,6 +27,9 @@ outputs:
   sarif-file:
     description: Path to the generated SARIF file.
     value: ${{ steps.audit.outputs.sarif-file }}
+  pr-comment-file:
+    description: Path to a sticky GitHub PR review comment Markdown file.
+    value: ${{ steps.audit.outputs.pr-comment-file }}
   exit-code:
     description: Audit exit code (0, 1 or 2).
     value: ${{ steps.audit.outputs.exit-code }}
@@ -67,12 +70,15 @@ runs:
         fi
         report_dir="$(mktemp -d "$RUNNER_TEMP/skill-audit-guard.XXXXXX")"
         report="$report_dir/results.sarif"
+        comment_file="$report_dir/pr-comment.md"
         status=0
         python -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("skill_audit_guard", run_name="__main__")' \
           "$SCANNER_PATH" --format sarif "${args[@]}" -- "$AUDIT_DIRECTORY" > "$report" || status=$?
+        python -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("skill_audit_guard", run_name="__main__")' \
+          "$SCANNER_PATH" --format github-comment "${args[@]}" -- "$AUDIT_DIRECTORY" > "$comment_file" || true
         if [[ ! -s "$report" || "$status" -gt 2 ]]; then
           echo 'The audit did not produce a SARIF report.' >&2
           exit 1
         fi
-        printf 'sarif-file=%s\nexit-code=%s\n' "$report" "$status" >> "$GITHUB_OUTPUT"
+        printf 'sarif-file=%s\npr-comment-file=%s\nexit-code=%s\n' "$report" "$comment_file" "$status" >> "$GITHUB_OUTPUT"
         exit "$status"

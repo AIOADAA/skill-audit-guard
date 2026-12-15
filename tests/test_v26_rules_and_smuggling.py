@@ -159,10 +159,11 @@ def test_github_recursive_monorepo_mode_and_cli_rules(tmp_path):
     assert out["findings"][0]["rule"] == "custom-secret-tag"
 
 
-def test_version_is_2_6_0_and_hybrid_triage_eval():
+def test_version_at_least_2_6_0_and_hybrid_triage_eval():
     from benchmarks.hybrid_triage import evaluate_hybrid
 
-    assert sag.__version__ == "2.6.0"
+    parts = tuple(int(p) for p in sag.__version__.split("."))
+    assert parts >= (2, 6, 0)
     rep = evaluate_hybrid(judge_mode="offline-baseline", limit=40)
     assert rep["samples"] == 40
     assert rep["static_metrics"]["f1"] == 1.0

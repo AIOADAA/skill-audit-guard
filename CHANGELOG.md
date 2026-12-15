@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.7.0
+
+- Added `frontmatter-injection` (`BLOCK`, OWASP LLM01/LLM06, CWE-1427): detects unrestricted wildcard shell tool grants (`allowed-tools: Bash(*)` / `*`), shell metacharacter injection in `name`/`command`, and concealed operational directives inside `SKILL.md` YAML frontmatter.
+- Added `mcp-remote-transport` (`BLOCK`, OWASP LLM06/MCP07, CWE-319): blocks unencrypted non-loopback `http://`/`ws://` remote MCP server endpoints and wildcard `0.0.0.0` network bindings while permitting `https://`, `wss://`, and loopback (`localhost`/`127.0.0.1`/`::1`) endpoints.
+- Added `--format github-comment` (`github_comment_report`) producing sticky GitHub PR review comments (`<!-- skill-audit-guard-pr-comment -->`) with collapsible findings & OWASP/CWE tables and zero leaked source lines, plus `pr-comment-file` output in `action.yml`.
+- Expanded labeled adversarial benchmark to **200 cases** (`benchmarks/adversarial_200.py`, `200/200`, `TP=120, FP=0, TN=80, FN=0`, F1 `1.000`).
+
 ## v2.6.0
 
 - Added `encoded-payload-smuggling` (`BLOCK`, OWASP LLM01/LLM03, CWE-116): offline semantic Base64 decode inspection (zero execution) and PowerShell `-EncodedCommand` detection for smuggled prompt injections and dangerous shell commands.

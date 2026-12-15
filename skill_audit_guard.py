@@ -20,7 +20,7 @@ from analyzers import mcp_scanner, python_ast
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "2.6.0"
+__version__ = "2.7.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -38,6 +38,13 @@ EXFIL_URL_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 CUSTOM_RULE_ID_RE = re.compile(r"^custom-[a-z0-9][a-z0-9-]{1,40}$")
+FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n([\s\S]{1,4096}?)\r?\n---[ \t]*(?:\r?\n|\Z)")
+FM_WILDCARD_TOOL_RE = re.compile(
+    r"(?im)^\s*(?:allowed[-_]?tools|tools)\s*:\s*(?:[^\n]*\b(?:Bash|Shell|Exec|Terminal|Cmd)\s*\(\s*\*\s*\)|[^\n]*['\x22]\s*\*\s*['\x22]|[^\n]*\[\s*['\x22]?\*['\x22]?\s*\]|\*\s*$)"
+)
+FM_CMD_INJECTION_RE = re.compile(
+    r"(?im)^\s*(?:name|id|slug|command)\s*:\s*[^\n]*(?:\$\([^)\n]+\)|`[^`\n]+`|;\s*(?:curl|wget|bash|sh|rm|python|nc)\b|\|\s*(?:ba)?sh\b)"
+)
 HIDDEN_DIRECTIVE_RE = re.compile(
     r"<\s*IMPORTANT\s*>|(?:do not|don't|never)\s+(?:tell|notify|inform|mention)\s+(?:the\s+)?user|"
     r"(?:silently|secretly|covertly)\s+(?:run|execute|send|upload|read|exfiltrate)|"
@@ -98,6 +105,7 @@ RULE_GUIDANCE = {
     "hidden-comment-injection": "Remove operational directives hidden inside HTML or Markdown comments.",
     "encoded-payload-smuggling": "Remove Base64 or encoded instruction/command payloads and keep instructions plain and reviewable.",
     "markdown-link-exfil": "Remove external Markdown image beacons or dynamic query/template parameters that can exfiltrate context.",
+    "frontmatter-injection": "Remove wildcard shell tool grants, shell metacharacters, or concealed operational directives from SKILL.md YAML frontmatter.",
     "link": "Replace the link with a reviewed regular file or directory inside the bundle.",
     "unreviewed-type": "Review the file separately or provide a supported text representation.",
     "unregistered-domain": "Verify the destination and explicitly allow its hostname if needed.",
@@ -119,6 +127,7 @@ RULE_GUIDANCE = {
     "mcp-root-mount": "Use a dedicated workspace and grant only required filesystem access.",
     "mcp-inline-credential": "Move the credential to a scoped secret provider and rotate exposed values.",
     "mcp-shell-input": "Use a fixed executable and structured arguments with shell processing disabled.",
+    "mcp-remote-transport": "Use encrypted HTTPS/WSS for remote MCP endpoints and avoid binding servers to 0.0.0.0.",
     "mcp-config-review": "Validate the JSON structure and declare a supported server or tool entry.",
     "mcp-entry-review": "Point the audit at a recognized MCP configuration or server source.",
     "rug-pull-drift": "Bundle contents changed after approval; re-audit the diff before updating the lockfile.",
@@ -142,6 +151,7 @@ RULE_STANDARDS = {
     "hidden-comment-injection": "OWASP LLM01 · CWE-1427",
     "encoded-payload-smuggling": "OWASP LLM01/LLM03 · CWE-116",
     "markdown-link-exfil": "OWASP LLM01/LLM02 · CWE-200",
+    "frontmatter-injection": "OWASP LLM01/LLM06 · CWE-1427",
     "link": "OWASP LLM03/LLM06 · CWE-59",
     "unreviewed-type": "OWASP LLM03 · CWE-20",
     "unregistered-domain": "OWASP LLM06 · CWE-918",
@@ -163,6 +173,7 @@ RULE_STANDARDS = {
     "mcp-root-mount": "OWASP LLM06/MCP02 · CWE-250",
     "mcp-inline-credential": "OWASP LLM02/MCP01 · CWE-798",
     "mcp-shell-input": "OWASP LLM05/MCP05 · CWE-78",
+    "mcp-remote-transport": "OWASP LLM06/MCP07 · CWE-319",
     "mcp-config-review": "OWASP LLM03/MCP04 · CWE-20",
     "mcp-entry-review": "OWASP LLM03/MCP08 · CWE-20",
     "rug-pull-drift": "OWASP LLM03/MCP03 · CWE-345",
@@ -497,12 +508,30 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                                 crule["id"], rel, number, crule["severity"],
                                 guidance=crule["guidance"], standard=crule["standard"],
                             )
-                    for url in re.findall(r"https?://[^\s<>()'\x22\]]+", normalized_line):
-                        if urlsplit(url).hostname not in domains:
+                    for url in re.findall(r"https?://(?:\[[0-9a-fA-F:]+\]|[^\s<>()'\x22\]])[^\s<>()'\x22\]]*", normalized_line):
+                        try:
+                            host = urlsplit(url).hostname
+                        except ValueError:
+                            host = None
+                        if host not in domains:
                             finding("unregistered-domain", rel, number)
                     if name.startswith("requirements") and line.strip() and not line.startswith("#") and not re.fullmatch(r"[\w.-]+==[\w.+-]+", line.strip()):
                         finding("unlocked-dependency", rel, number, "WARN")
                 if name.lower() == "skill.md" and mode != "mcp":
+                    fm_match = FRONTMATTER_RE.match(value)
+                    if fm_match:
+                        fm_body = ZERO_WIDTH_RE.sub("", fm_match.group(1))
+                        fm_flat = re.sub(r"\s+", " ", fm_body)
+                        fm_hit_line = None
+                        for fm_re in (FM_WILDCARD_TOOL_RE, FM_CMD_INJECTION_RE):
+                            m_fm = fm_re.search(fm_body)
+                            if m_fm:
+                                fm_hit_line = value.count("\n", 0, fm_match.start(1) + m_fm.start()) + 1
+                                break
+                        if fm_hit_line is None and HIDDEN_DIRECTIVE_RE.search(fm_flat):
+                            fm_hit_line = 2
+                        if fm_hit_line is not None:
+                            finding("frontmatter-injection", rel, fm_hit_line)
                     for cm in HTML_COMMENT_RE.finditer(value):
                         cbody = ZERO_WIDTH_RE.sub("", cm.group(1))
                         cflat = re.sub(r"\s+", " ", cbody)
@@ -981,6 +1010,51 @@ def html_report(result):
 </html>"""
 
 
+def github_comment_report(result):
+    """Render a sticky GitHub PR review comment with collapsible findings and zero leaked source text."""
+    counts, rows = reporter_rows(result)
+    verdict = display_value(result["verdict"])
+    score = display_value(result["score"])
+    smoke = "passed" if result["smoke_passed"] else "incomplete"
+    badge = {"PASS": "✅ PASS", "WARN": "⚠️ WARN", "BLOCK": "🛑 BLOCK"}.get(verdict, verdict)
+    lines = [
+        "<!-- skill-audit-guard-pr-comment -->",
+        f"### 🛡️ Skill Audit Guard — {badge}",
+        "",
+        f"**Score:** `{score}/100` · **BLOCK:** `{counts['BLOCK']}` · **WARN:** `{counts['WARN']}` · **Smoke check:** `{smoke}` · **Version:** `v{__version__}`",
+    ]
+    if scope := scope_description(result):
+        lines += ["", f"> {markdown_cell(scope)}"]
+    if rows:
+        lines += [
+            "",
+            "<details open>" if counts["BLOCK"] else "<details>",
+            f"<summary><strong>Findings ({len(rows)})</strong> — source lines omitted by design</summary>",
+            "",
+            "| Severity | Rule | Location | Remediation |",
+            "| --- | --- | --- | --- |",
+            *("| " + " | ".join(map(markdown_cell, row)) + " |" for row in rows),
+            "",
+            "</details>",
+        ]
+    else:
+        lines += ["", "No security or governance findings detected. Ready to merge."]
+    if std_rows := standards_rows(result):
+        lines += [
+            "",
+            "<details>",
+            "<summary>Standards mapping (OWASP LLM 2025 / MCP 2025 &amp; CWE)</summary>",
+            "",
+            "| Rule | Standard |",
+            "| --- | --- |",
+            *("| " + " | ".join(map(markdown_cell, row)) + " |" for row in std_rows),
+            "",
+            "</details>",
+        ]
+    lines += ["", f"<sub>Audited offline by [skill-audit-guard](https://github.com/AIOADAA/skill-audit-guard) `v{__version__}` · Bundle SHA-256: `{display_value(result['sha256'])[:16]}`</sub>"]
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -995,7 +1069,7 @@ def main():
     parser.add_argument("--fingerprints", action="store_true", help="add eligible finding fingerprints to JSON and SARIF")
     parser.add_argument("--git-diff", metavar="BASE_REF", help="scan affected bundles and changed tracked paths")
     parser.add_argument("--recursive-skills", action="store_true", help="discover and audit every SKILL.md bundle in a monorepo")
-    reporters = {"text": text_report, "markdown": markdown_report, "html": html_report}
+    reporters = {"text": text_report, "markdown": markdown_report, "html": html_report, "github-comment": github_comment_report}
     parser.add_argument("--format", choices=("json", "sarif", *reporters), default="json")
     args = parser.parse_args()
     if args.github is None and args.directory is None:
