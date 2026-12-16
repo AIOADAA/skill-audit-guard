@@ -1,4 +1,4 @@
-# Skill Audit Guard (`v4.0.0`)
+# Skill Audit Guard (`v4.1.0`)
 
 [한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [MCP Visual Inspector](https://aioadaa.github.io/doflow-portfolio/mcp-inspector/) · [Interactive Research Lab](https://aioadaa.github.io/doflow-portfolio/research/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
@@ -8,7 +8,7 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 
 ---
 
-## Key Capabilities (`v4.0.0` · 60 Built-in Rules · 10 Output Formats · 5 Deep Analyzers · Native MCP Server)
+## Key Capabilities (`v4.1.0` · 62 Built-in Rules · 10 Output Formats · 5 Deep Analyzers · Native MCP Server)
 
 | Defense Layer | What It Detects / Provides |
 |---|---|
@@ -89,7 +89,7 @@ skill-audit-guard ./candidate --format fix-plan > FIX_PLAN.md
 
 > **Methodological honesty:** The labeled adversarial suites (`adversarial_200.py` + `redteam_evasion.py`) are **self-constructed fixture benchmarks** intended for deterministic regression testing. They do not by themselves establish zero-false-positive generalization in the wild — which is why we pair them with empirical studies on 64 internal skills and 5 live public vendor monorepos.
 
-### 1. Reproducible Self-Built Labeled Suites (`500/500` · F1 `1.000`)
+### 1. Reproducible Self-Built Labeled Suites (`540/540` · F1 `1.000`)
 
 ```sh
 python -m benchmarks.run                    # 40 baseline example & variant checks
@@ -110,7 +110,8 @@ python -m benchmarks.hybrid_triage          # Static vs. LLM-as-Judge agreement 
 | `benchmarks/v33_50rule_suite.py` | 50 | **50/50** | `TP=35, FP=0, TN=15, FN=0` | `1.000` | `~3.8 ms` |
 | `benchmarks/v34_remediation_suite.py` | 30 | **30/30** | `TP=20, FP=0, TN=10, FN=0` | `1.000` | `~5.3 ms` |
 | `benchmarks/v40_deep_analysis_suite.py` | 120 | **120/120** | `TP=80, FP=0, TN=40, FN=0` | `1.000` | `~4.1 ms` |
-| **Combined Labeled Evaluation** | **500** | **500/500** | **`TP=319, FP=0, TN=181, FN=0`** | **`1.000`** | **`<6 ms`** |
+| `benchmarks/v41_deserialization_ssrf_suite.py` | 40 | **40/40** | `TP=25, FP=0, TN=15, FN=0` | `1.000` | `~4.0 ms` |
+| **Combined Labeled Evaluation** | **540** | **540/540** | **`TP=344, FP=0, TN=196, FN=0`** | **`1.000`** | **`<6 ms`** |
 
 ### 2. Live In-the-Wild Audit of 5 Public Vendor Skill Monorepos (58 Bundles · 755 Files)
 

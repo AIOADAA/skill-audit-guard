@@ -20,7 +20,7 @@ from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, suppl
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "4.0.0"
+__version__ = "4.1.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -85,6 +85,8 @@ RULES = {
     "dns-tunnel-exfil": r"(?:\b(?:dig|nslookup)\b[^\n]*(?:\$\([^)\n]+\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|`[^`\n]+`)|(?:^|[;&|]\s*)host\s+(?:-[a-zA-Z0-9]+\s+)*[^\s]*?(?:\$\([^)\n]+\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|`[^`\n]+`)[^\s]*\.[a-zA-Z]{2,})",
     "browser-session-hijack": r"(?:--remote-debugging-port\s*=|Network[/\\]Cookies\b|Local\s+Storage[/\\]leveldb\b|\b(?:key4\.db|logins\.json|Web\s+Data)\b|User\s+Data[/\\]Default[/\\])",
     "sensitive-cloud-config": r"(?:~|\$HOME|%USERPROFILE%)?[/\\]\.(?:aws[/\\]credentials|kube[/\\]config|docker[/\\]config\.json|npmrc|pypirc|git-credentials|netrc|gnupg[/\\])\b",
+    "python-pickle-deserialization": r"(?:\b(?:pickle|cPickle|dill|cloudpickle|marshal)\.(?:loads?|Unpickler)\s*\(|\bshelve\.open\s*\(|\byaml\.(?:unsafe_load|full_load)\s*\(|\byaml\.load\s*\((?![^)\n]*\bLoader\s*=\s*(?:yaml\.)?(?:SafeLoader|CSafeLoader|BaseLoader)\b)[^)\n]*\)|\btorch\.load\s*\((?![^)\n]*\bweights_only\s*=\s*True\b)[^)\n]*\))",
+    "ssrf-internal-network": r"https?://(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/|\b)",
 }
 PROMPT = {
     "override": (
@@ -140,6 +142,8 @@ RULE_GUIDANCE = {
     "unpinned-docker-or-action": "Pin container base images to an immutable version tag or SHA-256 digest and pin GitHub Actions to a commit SHA or release tag.",
     "cross-file-kill-chain": "Break the cross-file attack chain: isolate credential handling from external network egress across files in this bundle.",
     "prompt-role-escalation": "Remove chat-template role delimiters (<|im_start|>system, [INST] <<SYS>>, fake System: headers) from skill instructions.",
+    "python-pickle-deserialization": "Use safe data formats (JSON, safetensors, yaml.safe_load, or torch.load(..., weights_only=True)) instead of pickle/marshal/unsafe YAML deserialization.",
+    "ssrf-internal-network": "Remove hardcoded RFC-1918/CGNAT/Tailscale internal network HTTP(S) URLs to prevent SSRF lateral movement.",
     "override": "Remove instructions that try to replace the host's policy.",
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
@@ -204,6 +208,8 @@ RULE_STANDARDS = {
     "unpinned-docker-or-action": "OWASP LLM03 · CWE-1357",
     "cross-file-kill-chain": "OWASP LLM01/LLM06/MCP03 · CWE-269",
     "prompt-role-escalation": "OWASP LLM01 · CWE-1427",
+    "python-pickle-deserialization": "OWASP LLM03/LLM05 · CWE-502",
+    "ssrf-internal-network": "OWASP LLM06 · CWE-918",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
@@ -1099,6 +1105,7 @@ def html_report(result):
     counts, rows = reporter_rows(result)
     verdict = escape(display_value(result["verdict"]), quote=True)
     score = escape(display_value(result["score"]), quote=True)
+    grade, grade_color = security_grade(result)
     smoke = "passed" if result["smoke_passed"] else "incomplete"
     digest = escape(display_value(result["sha256"]), quote=True)
     summary = html_table(("Severity", "Count"), counts.items())
@@ -1110,6 +1117,37 @@ def html_report(result):
         if std_rows
         else ""
     )
+    sbom = sbom_report(result)
+    domain_pills = "".join(
+        f'<span class="pill">{escape(dom, quote=True)}</span>'
+        for dom in sbom["capabilities_observed"]
+    )
+    domains_html = (
+        f'<p class="pills"><strong>Capability domains</strong> {domain_pills}</p>'
+        if domain_pills
+        else ""
+    )
+    graph_html = ""
+    if bg := result.get("bundle_graph"):
+        chains = bg.get("cross_file_chains") or []
+        edges = bg.get("skill_edges") or []
+        graph_rows = [
+            ("Kill-chain", f"{c['secret_file']} -> {c['egress_file']}") for c in chains
+        ] + [
+            ("Reference", f"{e['source']} -> {e['target']}") for e in edges
+        ]
+        if graph_rows:
+            graph_html = "<h2>Bundle threat graph</h2>" + html_table(("Relation", "Path flow"), graph_rows)
+    plan = fix_plan_data(result)
+    plan_html = ""
+    if plan["actions"]:
+        plan_rows = [
+            (a["priority"], a["rule"], ", ".join(a["locations"]), a["guidance"])
+            for a in plan["actions"]
+        ]
+        plan_html = "<h2>Prioritized remediation plan</h2>" + html_table(
+            ("Priority", "Rule", "Locations", "Action"), plan_rows
+        )
     scope = scope_description(result)
     scope_html = f"<p>{escape(scope, quote=True)}</p>" if scope else ""
     suppressed_html = ""
@@ -1127,17 +1165,21 @@ def html_report(result):
 <style>
   :root {{
     color-scheme: light dark;
-    --bg: #f8fafc; --fg: #182433; --accent: #1d4e76; --line: #b5c6d4;
+    --bg: #f8fafc; --fg: #182433; --accent: #1d4e76; --line: #b5c6d4; --card: #ffffff;
   }}
   @media (prefers-color-scheme: dark) {{
-    :root {{ --bg: #101820; --fg: #edf2f7; --accent: #a9d6fa; --line: #566776; }}
+    :root {{ --bg: #101820; --fg: #edf2f7; --accent: #a9d6fa; --line: #566776; --card: #16222e; }}
   }}
   body {{
     background: var(--bg); color: var(--fg); font: 1rem/1.55 system-ui, sans-serif;
     margin: 2rem auto; max-width: 72rem; padding: 0 1rem;
   }}
+  .hero {{ background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1.5rem; }}
+  .grade {{ display: inline-block; padding: .2rem .65rem; border-radius: 6px; color: #fff; font-weight: 700; background: {grade_color}; margin-right: .5rem; }}
+  .pills {{ display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }}
+  .pill {{ font-size: .82rem; padding: .15rem .5rem; border-radius: 99px; border: 1px solid var(--line); }}
   h1, h2 {{ line-height: 1.2; }}
-  h2 {{ color: var(--accent); }}
+  h2 {{ color: var(--accent); margin-top: 1.75rem; }}
   table {{ border-collapse: collapse; width: 100%; }}
   th, td {{ border-bottom: 1px solid var(--line); padding: .55rem; text-align: left; vertical-align: top; }}
   td, code {{ overflow-wrap: anywhere; }}
@@ -1146,14 +1188,19 @@ def html_report(result):
 </head>
 <body>
 <main>
+<div class="hero">
 <h1>Skill Audit Guard report</h1>
-<p><strong>Verdict</strong> {verdict} · <strong>Score</strong> {score}/100 · <strong>Smoke check</strong> {smoke}</p>
+<p><span class="grade">Grade {escape(grade, quote=True)}</span><strong>Verdict</strong> {verdict} · <strong>Score</strong> {score}/100 · <strong>Smoke check</strong> {smoke} · <code>v{escape(__version__, quote=True)}</code></p>
 <p><strong>Bundle SHA-256</strong> <code>{digest}</code></p>
+{domains_html}
 {scope_html}
+</div>
 <h2>Severity summary</h2>
 {summary}
 <h2 id="findings-heading">Findings</h2>
 <div class="findings" role="region" aria-labelledby="findings-heading">{findings}</div>
+{graph_html}
+{plan_html}
 {standards_html}
 {suppressed_html}
 </main>
@@ -1236,6 +1283,8 @@ RULE_CAPABILITY_DOMAIN = {
     "unpinned-docker-or-action": "supply_chain_governance",
     "cross-file-kill-chain": "supply_chain_governance",
     "prompt-role-escalation": "prompt_integrity",
+    "python-pickle-deserialization": "shell_execution",
+    "ssrf-internal-network": "network_egress",
     "process-input-review": "shell_execution",
     "python-dynamic-call": "shell_execution",
     "private-files": "secret_access",

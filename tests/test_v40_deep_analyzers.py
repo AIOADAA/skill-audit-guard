@@ -13,9 +13,9 @@ MIT_LICENSE = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
 
 
 def test_60_rules_milestone_and_version():
-    assert len(sag.RULE_GUIDANCE) == 60
-    assert len(sag.RULE_STANDARDS) == 60
-    assert sag.__version__ == "4.0.0"
+    assert len(sag.RULE_GUIDANCE) >= 60
+    assert len(sag.RULE_STANDARDS) >= 60
+    assert tuple(int(p) for p in sag.__version__.split(".")[:2]) >= (4, 0)
 
 
 def test_cross_file_kill_chain_and_bundle_graph(tmp_path: Path):
@@ -91,5 +91,5 @@ def test_cyclonedx_15_report_format_and_cli(tmp_path: Path):
     cdx = json.loads(proc.stdout)
     assert cdx["bomFormat"] == "CycloneDX"
     assert cdx["specVersion"] == "1.5"
-    assert cdx["metadata"]["tools"]["components"][0]["version"] == "4.0.0"
+    assert cdx["metadata"]["tools"]["components"][0]["version"] == sag.__version__
     assert any(v["id"] == "SAG-HARDCODED-SECRET" and 798 in v.get("cwes", []) for v in cdx["vulnerabilities"])

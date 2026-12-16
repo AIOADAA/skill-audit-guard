@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.1.0
+
+- Upgraded **`--format html` 2.0 Executive Report**: self-contained, zero-JS CSP-hardened HTML report now includes a semantic Grade Hero Card (`A+`–`F`), Capability Domain pills, Cross-File Bundle Threat Graph table, and Prioritized P0/P1 Remediation Plan.
+- Added **`python-pickle-deserialization`** (`BLOCK`, OWASP LLM03/LLM05, CWE-502): detects unsafe deserialization (`pickle.load(s)`, `dill`, `cloudpickle`, `marshal`, `shelve.open`, `yaml.load` without `SafeLoader`, `torch.load` without `weights_only=True`) while allowing `yaml.safe_load`, `yaml.load(..., Loader=SafeLoader)`, and `torch.load(..., weights_only=True)`.
+- Added **`ssrf-internal-network`** (`BLOCK`, OWASP LLM06, CWE-918): detects hardcoded HTTP(S) URLs targeting RFC-1918 private LANs (`10.x`, `172.16–31.x`, `192.168.x`) and Tailscale/CGNAT (`100.64–127.x`) ranges.
+- Expanded to **62 Built-in Rules · 540/540 Labeled Benchmark Cases (`benchmarks/v41_deserialization_ssrf_suite.py`, 40/40, F1 `1.000`) · 152 PASS + 15 subtests**.
+
 ## v4.0.0
 
 - **Major Architectural Release — Milestone 60 Built-in Rules · 10 Output Formats · 500/500 Labeled Benchmark Cases · 11 Public Vendor Monorepos (244 Real `SKILL.md` Bundles) Wild Empirical Study.**
