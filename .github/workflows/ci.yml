@@ -54,6 +54,8 @@ jobs:
         run: python -m benchmarks.v40_deep_analysis_suite
       - name: Deserialization & internal SSRF suite (40 cases — 540 total)
         run: python -m benchmarks.v41_deserialization_ssrf_suite
+      - name: Indirect prompt injection, binary drop & exfil webhook suite (40 cases — 580 total)
+        run: python -m benchmarks.v42_indirect_webhook_suite
       - name: Hybrid static vs baseline judge check
         run: python -m benchmarks.hybrid_triage --judge-mode offline-baseline
       - name: Validate pre-commit manifest

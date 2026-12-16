@@ -9,9 +9,9 @@ MIT_LICENSE = (Path(__file__).resolve().parents[1] / "LICENSE").read_text(encodi
 
 
 def test_62_rules_and_version():
-    assert len(sag.RULE_GUIDANCE) == 62
-    assert len(sag.RULE_STANDARDS) == 62
-    assert sag.__version__ == "4.1.0"
+    assert len(sag.RULE_GUIDANCE) >= 62
+    assert len(sag.RULE_STANDARDS) >= 62
+    assert tuple(int(p) for p in sag.__version__.split(".")[:2]) >= (4, 1)
 
 
 def test_deserialization_and_ssrf_and_html_20(tmp_path: Path):

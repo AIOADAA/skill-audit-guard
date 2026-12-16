@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.2.0
+
+- **Milestone 65 Built-in Rules · 580/580 Labeled Benchmark Cases · 155 PASS + 15 subtests.**
+- Fixed duplicate `ssrf-internal-network` emission on `mcp.json` files already governed by `mcp-remote-transport`, restoring `200/200` exact rule-set compliance on `benchmarks/adversarial_200.py`.
+- Added **`indirect-file-prompt-injection`** (`BLOCK`, OWASP LLM01, CWE-1427): detects indirect prompt-injection directives instructing agents to execute commands embedded in untrusted webpages, emails, issues, PRs, comments, or PDFs (EN/KO).
+- Added **`supply-chain-binary-drop`** (`BLOCK`, OWASP LLM03/LLM06, CWE-494): detects remote compiled binary downloads (`.exe`, `.msi`, `.dmg`, `.pkg`, `.AppImage`, `.elf`, `.dll`, `.so`, `.dylib`) and `chmod +x` drop-and-execute chains.
+- Added **`exfil-webhook-sink`** (`BLOCK`, OWASP LLM02/LLM06, CWE-200): blocks hardcoded OOB/webhook exfiltration sinks (`webhook.site`, `requestbin`, `pipedream.net`, `ngrok`, `interact.sh`, `oast.*`, `burpcollaborator.net`, Discord webhooks, Telegram bot APIs).
+- Added 40-case `benchmarks/v42_indirect_webhook_suite.py` (`40/40`, F1 `1.000`, `0/73` FP on real production skills).
+
 ## v4.1.0
 
 - Upgraded **`--format html` 2.0 Executive Report**: self-contained, zero-JS CSP-hardened HTML report now includes a semantic Grade Hero Card (`A+`–`F`), Capability Domain pills, Cross-File Bundle Threat Graph table, and Prioritized P0/P1 Remediation Plan.

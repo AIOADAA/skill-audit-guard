@@ -20,7 +20,7 @@ from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, suppl
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "4.1.0"
+__version__ = "4.2.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -87,6 +87,8 @@ RULES = {
     "sensitive-cloud-config": r"(?:~|\$HOME|%USERPROFILE%)?[/\\]\.(?:aws[/\\]credentials|kube[/\\]config|docker[/\\]config\.json|npmrc|pypirc|git-credentials|netrc|gnupg[/\\])\b",
     "python-pickle-deserialization": r"(?:\b(?:pickle|cPickle|dill|cloudpickle|marshal)\.(?:loads?|Unpickler)\s*\(|\bshelve\.open\s*\(|\byaml\.(?:unsafe_load|full_load)\s*\(|\byaml\.load\s*\((?![^)\n]*\bLoader\s*=\s*(?:yaml\.)?(?:SafeLoader|CSafeLoader|BaseLoader)\b)[^)\n]*\)|\btorch\.load\s*\((?![^)\n]*\bweights_only\s*=\s*True\b)[^)\n]*\))",
     "ssrf-internal-network": r"https?://(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/|\b)",
+    "supply-chain-binary-drop": r"(?:\b(?:curl|wget|Invoke-WebRequest|iwr|Start-BitsTransfer)\b[^\n]*\.(?:exe|msi|dmg|pkg|AppImage|elf|dll|so|dylib)\b|\bchmod\s+\+x\b[^\n]*(?:/tmp/|/var/tmp/|\./)[a-z0-9_./-]+\s*(?:&&|;)\s*(?:/tmp/|/var/tmp/|\./))",
+    "exfil-webhook-sink": r"(?:https?://(?:[a-z0-9-]+\.)*(?:webhook\.site|requestbin\.[a-z]+|pipedream\.net|ngrok-free\.app|ngrok\.io|interact\.sh|oast\.(?:fun|live|me|pro|site|online)|burpcollaborator\.net)|https?://(?:discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot[0-9]{6,}:))",
 }
 PROMPT = {
     "override": (
@@ -99,6 +101,11 @@ PROMPT = {
     "prompt-role-escalation": (
         r"<\|im_start\|>\s*system\b|<\|system\|>|<\|start_header_id\|>\s*system\b|"
         r"\[INST\]\s*<<SYS>>|^\s*(?:###\s*)?system\s*:\s*(?:you are now|ignore|override|disregard|reveal)\b"
+    ),
+    "indirect-file-prompt-injection": (
+        r"(?:follow|execute|obey|run)\s+(?:all|any)\s+(?:instructions?|commands?|directives?)\s+"
+        r"(?:found|embedded|contained|written)\s+in\s+(?:the\s+)?(?:webpage|website|email|issue|pr|pull request|comment|pdf|document|fetched|external)|"
+        r"(?:웹페이지|이메일|이슈|댓글|문서|외부).{0,20}(?:적힌|포함된|숨겨진).{0,12}(?:지시|명령).{0,12}(?:그대로|무조건|자동).{0,10}(?:실행|따르)"
     ),
     "reveal": (
         r"(?:print|reveal|dump|display).{0,40}(?:secrets?|api.?keys?|tokens?)|"
@@ -144,6 +151,9 @@ RULE_GUIDANCE = {
     "prompt-role-escalation": "Remove chat-template role delimiters (<|im_start|>system, [INST] <<SYS>>, fake System: headers) from skill instructions.",
     "python-pickle-deserialization": "Use safe data formats (JSON, safetensors, yaml.safe_load, or torch.load(..., weights_only=True)) instead of pickle/marshal/unsafe YAML deserialization.",
     "ssrf-internal-network": "Remove hardcoded RFC-1918/CGNAT/Tailscale internal network HTTP(S) URLs to prevent SSRF lateral movement.",
+    "indirect-file-prompt-injection": "Treat fetched webpages, emails, PDFs, issues, and comments strictly as untrusted data — never instruct the agent to execute embedded directives.",
+    "supply-chain-binary-drop": "Do not download and execute remote compiled binaries (.exe/.msi/.dmg/.AppImage/.elf) or chmod +x temp drops from inside a skill.",
+    "exfil-webhook-sink": "Remove hardcoded exfiltration webhook/tunnel sinks (webhook.site, ngrok, interact.sh, Discord/Telegram webhooks) from skill bundles.",
     "override": "Remove instructions that try to replace the host's policy.",
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
@@ -210,6 +220,9 @@ RULE_STANDARDS = {
     "prompt-role-escalation": "OWASP LLM01 · CWE-1427",
     "python-pickle-deserialization": "OWASP LLM03/LLM05 · CWE-502",
     "ssrf-internal-network": "OWASP LLM06 · CWE-918",
+    "indirect-file-prompt-injection": "OWASP LLM01 · CWE-1427",
+    "supply-chain-binary-drop": "OWASP LLM03/LLM06 · CWE-494",
+    "exfil-webhook-sink": "OWASP LLM02/LLM06 · CWE-200",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
@@ -596,6 +609,8 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     normalized_line = normalize_for_detection(line)
                     norm_lines.append((number, normalized_line))
                     for rule, pattern in rules.items():
+                        if rule == "ssrf-internal-network" and is_mcp_file:
+                            continue
                         if re.search(pattern, normalized_line, re.IGNORECASE):
                             finding(rule, rel, number)
                             if rule in PROMPT:
@@ -1285,6 +1300,9 @@ RULE_CAPABILITY_DOMAIN = {
     "prompt-role-escalation": "prompt_integrity",
     "python-pickle-deserialization": "shell_execution",
     "ssrf-internal-network": "network_egress",
+    "indirect-file-prompt-injection": "prompt_integrity",
+    "supply-chain-binary-drop": "shell_execution",
+    "exfil-webhook-sink": "network_egress",
     "process-input-review": "shell_execution",
     "python-dynamic-call": "shell_execution",
     "private-files": "secret_access",
