@@ -23,6 +23,10 @@ inputs:
     description: Optional path to an approved SHA-256 lockfile for anti-rug-pull drift checks.
     required: false
     default: ''
+  autofix-dry-run:
+    description: Set to 'true' to also emit a zero-leak deterministic remediation diff file (v4.3.0).
+    required: false
+    default: 'false'
 outputs:
   sarif-file:
     description: Path to the generated SARIF file.
@@ -30,6 +34,12 @@ outputs:
   pr-comment-file:
     description: Path to a sticky GitHub PR review comment Markdown file.
     value: ${{ steps.audit.outputs.pr-comment-file }}
+  fix-plan-file:
+    description: Path to a prioritized P0/P1 Markdown remediation checklist (v3.4.0+).
+    value: ${{ steps.audit.outputs.fix-plan-file }}
+  autofix-diff-file:
+    description: Path to a secret-redacted deterministic autofix unified diff when autofix-dry-run is 'true'.
+    value: ${{ steps.audit.outputs.autofix-diff-file }}
   exit-code:
     description: Audit exit code (0, 1 or 2).
     value: ${{ steps.audit.outputs.exit-code }}
@@ -47,6 +57,7 @@ runs:
         AUDIT_RECURSIVE_SKILLS: ${{ inputs.recursive-skills }}
         AUDIT_RULES: ${{ inputs.rules }}
         AUDIT_VERIFY_LOCK: ${{ inputs.verify-lock }}
+        AUDIT_AUTOFIX_DRY_RUN: ${{ inputs.autofix-dry-run }}
       run: |
         if [[ -z "$AUDIT_DIRECTORY" ]]; then
           echo 'The directory input is required.' >&2
@@ -71,14 +82,25 @@ runs:
         report_dir="$(mktemp -d "$RUNNER_TEMP/skill-audit-guard.XXXXXX")"
         report="$report_dir/results.sarif"
         comment_file="$report_dir/pr-comment.md"
+        fix_plan_file="$report_dir/fix-plan.md"
+        autofix_diff_file="$report_dir/autofix.diff"
         status=0
         python -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("skill_audit_guard", run_name="__main__")' \
           "$SCANNER_PATH" --format sarif "${args[@]}" -- "$AUDIT_DIRECTORY" > "$report" || status=$?
         python -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("skill_audit_guard", run_name="__main__")' \
           "$SCANNER_PATH" --format github-comment "${args[@]}" -- "$AUDIT_DIRECTORY" > "$comment_file" || true
+        python -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("skill_audit_guard", run_name="__main__")' \
+          "$SCANNER_PATH" --format fix-plan "${args[@]}" -- "$AUDIT_DIRECTORY" > "$fix_plan_file" || true
+        if [[ "$AUDIT_AUTOFIX_DRY_RUN" == "true" ]]; then
+          python -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("skill_audit_guard", run_name="__main__")' \
+            "$SCANNER_PATH" --autofix --dry-run --format diff -- "$AUDIT_DIRECTORY" > "$autofix_diff_file" || true
+        else
+          : > "$autofix_diff_file"
+        fi
         if [[ ! -s "$report" || "$status" -gt 2 ]]; then
           echo 'The audit did not produce a SARIF report.' >&2
           exit 1
         fi
-        printf 'sarif-file=%s\npr-comment-file=%s\nexit-code=%s\n' "$report" "$comment_file" "$status" >> "$GITHUB_OUTPUT"
+        printf 'sarif-file=%s\npr-comment-file=%s\nfix-plan-file=%s\nautofix-diff-file=%s\nexit-code=%s\n' \
+          "$report" "$comment_file" "$fix_plan_file" "$autofix_diff_file" "$status" >> "$GITHUB_OUTPUT"
         exit "$status"

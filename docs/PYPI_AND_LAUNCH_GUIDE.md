@@ -32,16 +32,15 @@ Browser demo (100% client-side, zero uploads): https://aioadaa.github.io/doflow-
 Why I built it:
 As more workflows install third-party SKILL.md bundles and MCP servers into Claude Code, Codex, and Cursor, a Markdown instruction file becomes a supply-chain attack surface. In particular, multi-line HTML comments (`<!-- ... -->`), Unicode Tag-block steganography (`U+E0000–U+E007F`), BiDi overrides (Trojan Source), and zero-width word splitting are invisible when skimming rendered GitHub Markdown, yet LLMs read the raw bytes.
 
-What v2.2.0 does (Python 3.11+ stdlib only, zero dependencies, never executes candidate code):
-- Python AST taint & dynamic-call resolution (handles string concat, slicing, chr(), base64, rot13 obfuscation)
-- MCP JSON/Python/TS checks (tool poisoning, cross-server shadowing, unpinned `npx -y`, root mounts, inline credentials, shell interpolation)
-- Unicode stealth (`unicode-stealth`) & multi-line hidden HTML comment injection (`hidden-comment-injection`)
-- Multilingual prompt override/exfil checks (EN/KO/JA/ZH/ES) after zero-width normalization
-- Outputs JSON, text, Markdown, standalone HTML, and SARIF 2.1.0 for GitHub Code Scanning; reports intentionally omit matched source text so the scanner doesn't leak secrets it detects.
+What v4.3.0 does (Python 3.11+ stdlib only, zero dependencies, never executes candidate code):
+- 70 built-in rules across 5 deep analyzers (Python AST taint, MCP config/schema/transport, supply-chain typosquat, shell/JS obfuscation & persistence, cross-file kill-chain graph)
+- Deterministic zero-leak auto-remediation (`--autofix --dry-run --format diff` + 6th MCP tool `autofix_skill_text`) for Unicode stealth, homoglyphs, hidden HTML comments, unsafe YAML/Torch/Zip-Slip, and MCP JSON hardening
+- Native 6-tool JSON-RPC 2.0 MCP stdio server (`--mcp-server` / `--install-mcp cursor|claude-desktop|vscode`)
+- Outputs JSON, SARIF 2.1.0, CycloneDX 1.5, SBOM, Fix-Plan, Diff, SVG badge, GitHub PR comment, Markdown, HTML 2.0, and text — never leaking matched secret text
 
 Honest evaluation notes:
-- Self-built 120-case labeled fixture benchmark: 120/120 matched (TP=60, FP=0, TN=60, FN=0, median 2.29ms). Because it's self-built, I treat it as a regression gate rather than a claim of wild generalization.
-- Empirical audit on 64 internal skills (docs/CORPUS_AUDIT_64.md): 43 PASS, 20 WARN (missing root SPDX LICENSE), 1 BLOCK — which turned out to be a benign documentation false positive mentioning "cookies" in a safety rule. That triage pushed me to build reasoned inline suppressions (`# skill-audit-ignore[RULE] reason: ...`) and content-bound fingerprint baselines.
+- Self-built 640-case labeled regression suite (9 suites, 160 pytest + 15 subtests): 640/640 matched (F1 1.000, ~3.5ms median). Treated strictly as a regression gate, not a wild generalization claim.
+- Empirical wild audit on 11 public vendor monorepos (244 real SKILL.md bundles) + 73 internal production skills (0/73 FP) + 37-case 3-model live LLM-as-Judge pilot (Static Recall 1.000 vs LLM 0.650, 1,149.6x faster, Cohen's kappa 0.584).
 
 Would love feedback on evasion techniques I'm still missing or false-positive patterns you've hit when auditing agent skills in CI.
 ```

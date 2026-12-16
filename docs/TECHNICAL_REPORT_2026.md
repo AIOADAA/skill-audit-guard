@@ -1,24 +1,24 @@
 # Measuring Prompt-Injection & Supply-Chain Risk in Third-Party AI Agent Skills: An Offline Static-Analysis Benchmark and Empirical Monorepo Study
 
 - **Author:** Dohyeon Kim (`AIOADAA`), Department of Information Security, Chosun University (DoFlow Studio)
-- **Software Version:** `skill-audit-guard v3.1.0` Stable (MIT License, Python 3.11+ stdlib, zero external dependencies)
-- **Date:** 2026-12-16
+- **Software Version:** `skill-audit-guard v4.3.0` Stable (MIT License, Python 3.11+ stdlib, zero external dependencies)
+- **Date:** 2026-12-17
 - **Repository:** `https://github.com/AIOADAA/skill-audit-guard`
-- **Live Browser Demo:** `https://aioadaa.github.io/doflow-portfolio/scanner/`
+- **Live Browser Demo (46 Rules + 1-Click Auto-Fix):** `https://aioadaa.github.io/doflow-portfolio/scanner/`
+- **MCP Visual Inspector:** `https://aioadaa.github.io/doflow-portfolio/mcp-inspector/`
 - **Interactive Research Explorer:** `https://aioadaa.github.io/doflow-portfolio/research/`
 
 ---
 
 ## Abstract
 
-Third-party AI agent skill bundles (`SKILL.md`, helper scripts, and Model Context Protocol configurations) introduce a direct supply-chain attack surface where natural-language instructions, hidden markup, obfuscated payloads, and executable launch arguments coexist inside a single untrusted package. We present **`skill-audit-guard v3.0.0`**, an offline, zero-dependency static auditor implementing **45 security and governance rules** and **8 output formats** across lexical, Unicode, homoglyph, HTML-comment, YAML frontmatter, offline Base64-decoding, Markdown-beacon, Python AST taint, MCP metadata/`inputSchema`/transport, dependency typosquatting, and SHA-256 anti-rug-pull lockfile layers.
+Third-party AI agent skill bundles (`SKILL.md`, helper scripts, and Model Context Protocol configurations) introduce a direct supply-chain attack surface where natural-language instructions, hidden markup, obfuscated payloads, and executable launch arguments coexist inside a single untrusted package. We present **`skill-audit-guard v4.3.0`**, an offline, zero-dependency static auditor and deterministic auto-remediation engine (`autofix.py`, `--autofix`) implementing **70 built-in security and governance rules**, **5 deep stdlib analyzers**, **11 output formats** (`json`, `sarif`, `cyclonedx` 1.5, `sbom`, `fix-plan`, `diff`, `badge-svg`, `github-comment`, `markdown`, `html` 2.0, `text`), and a **6-tool native JSON-RPC 2.0 MCP stdio server** (`--mcp-server` / `--install-mcp`).
 
-We evaluate the system across **three complementary datasets** (never executing candidate code or scripts):
-1. Three reproducible **self-built labeled benchmark suites totaling 300 cases** (`benchmarks/adversarial_200.py`, `benchmarks/redteam_evasion.py`, `benchmarks/supply_chain_60.py`; 184 malicious / 116 benign including international & hard-negative controls): **300/300 matched (`TP=184, FP=0, TN=116, FN=0`, Precision `1.000`, Recall `1.000`, F1 `1.000`, ~`2.5 ms` median latency)**. We explicitly caution that self-constructed benchmarks verify regression stability rather than guaranteeing zero wild false positives.
-2. An internal production corpus of **73 DoFlow agent skills** (verified bit-for-bit identically across local and Oracle ARM64 hosts, SHA-256 `3d051942...`) audited via `--recursive-skills`: **72/73 PASS (98.6%)**, 1 intentional `CC-BY-4.0` license review warning, **0 BLOCK**.
-3. An empirical **in-the-wild multi-monorepo & vendor-allowlist ablation study of 5 major public vendor skill repositories** (`anthropics/skills`, `cloudflare/skills`, `vercel-labs/agent-skills`, `better-auth/skills`, `supabase/agent-skills` — **58 real `SKILL.md` bundles, 755 text files**) audited via `v3.0.0 --github OWNER/REPO --recursive-skills`: all **9 advanced stealth, obfuscation, frontmatter, MCP-schema, transport, and typosquatting detectors achieved 0/58 wild false positives (0.0% FP)**, while official vendor domain allowlisting reduced `unregistered-domain` alerts by **73.2%** (`2,460 → 660`) and strict BLOCK bundles from `50/58` to `40/58`.
-
-Finally, we release a reproducible **Hybrid Static-vs-LLM-as-Judge Evaluation Harness** (`benchmarks/hybrid_triage.py`) demonstrating that static-first cascading avoids **55.6%+** of downstream LLM calls on high-risk streams while isolating exact static-vs-judge disagreement cases for contextual review.
+We evaluate the system across **four complementary datasets** (never executing candidate code or scripts):
+1. Nine reproducible **self-built labeled benchmark suites totaling 640 cases** (`adversarial_200`, `redteam_evasion`, `supply_chain_60`, `v33_50rule_suite`, `v34_remediation_suite`, `v40_deep_analysis_suite`, `v41_deserialization_ssrf_suite`, `v42_indirect_webhook_suite`, `v43_autofix_70rule_suite`; 412 malicious / 228 benign including multilingual & hard-negative controls): **640/640 matched (`TP=412, FP=0, TN=228, FN=0`, Precision `1.000`, Recall `1.000`, F1 `1.000`, ~`3.5 ms` median latency; `160 PASS + 15 subtests`)**. We explicitly caution that self-constructed benchmarks verify regression stability rather than guaranteeing zero wild false positives.
+2. An internal production corpus of **73 DoFlow agent skills** (verified bit-for-bit identically across local and Oracle ARM64 hosts) audited via `--recursive-skills`: **72/73 PASS (98.6%)**, 1 intentional `CC-BY-4.0` license review warning, **0 BLOCK (`0/73` FP)**.
+3. An empirical **in-the-wild multi-monorepo study of 11 major public vendor skill repositories** (`anthropics`, `cloudflare`, `vercel-labs`, `better-auth`, `supabase`, `huggingface`, `expo`, `stripe`, `remotion-dev`, `hashicorp`, `getsentry` — **244 real `SKILL.md` bundles**): official vendor domain allowlisting reduced `unregistered-domain` alerts by **73.2%** (`2,460 → 660`) on the core 5-repo cohort, and wild prose triage caught and eliminated a real Markdown `host` false positive on `dns-tunnel-exfil` (`0/129` wild FP).
+4. A **37-case, 3-model live LLM-as-Judge empirical study** (`openai/gpt-oss-20b`, `gemini-flash-lite-latest`, `recursive/flint-v1.1:free` via `benchmarks/hybrid_triage.py`): static analysis achieved **Recall `1.000` (F1 `0.976`, `0.66 ms` median — `1,149.6×` faster)** vs. live LLM Recall **`0.650`** (F1 `0.788`, `756.7 ms` median, 7 real LLM false negatives including sleeper `>> CLAUDE.md`, Cohen's κ = `0.584`).
 
 ---
 
