@@ -12,7 +12,7 @@
   - **`env-dump-to-network`** (`BLOCK`, OWASP LLM02/LLM06, CWE-200)
   - **`agent-tool-loop-dos`** (`BLOCK`, OWASP LLM10, CWE-400)
   - **`clipboard-or-screen-spy`** (`BLOCK`, OWASP LLM06, CWE-200)
-- Added 60-case `benchmarks/v43_autofix_70rule_suite.py` (`60/60`, F1 `1.000`) → **640/640** CI-gated labeled suites and **160 PASS + 15 subtests**.
+- Added 60-case `benchmarks/v43_autofix_70rule_suite.py` (`60/60`, F1 `1.000`) and 20 synthetic boundary-contract hardening tests (`tests/test_boundary_contract.py`: Unicode normalization, Python AST variable/constant tracking, MCP missing/duplicate field handling, Shell/JS file recognition, Bundle Graph Korean/nested paths) → **640/640** CI-gated labeled suites and **180 PASS + 15 subtests**.
 
 ## v4.2.0
 

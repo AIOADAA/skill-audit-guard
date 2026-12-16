@@ -16,6 +16,10 @@ from unicodedata import category, normalize
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
+_SELF_DIR = str(Path(__file__).resolve().parent)
+if _SELF_DIR not in sys.path:
+    sys.path.insert(0, _SELF_DIR)
+
 from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, supply_chain
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
