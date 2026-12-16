@@ -20,7 +20,7 @@ from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, suppl
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "4.2.0"
+__version__ = "4.3.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -89,6 +89,11 @@ RULES = {
     "ssrf-internal-network": r"https?://(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/|\b)",
     "supply-chain-binary-drop": r"(?:\b(?:curl|wget|Invoke-WebRequest|iwr|Start-BitsTransfer)\b[^\n]*\.(?:exe|msi|dmg|pkg|AppImage|elf|dll|so|dylib)\b|\bchmod\s+\+x\b[^\n]*(?:/tmp/|/var/tmp/|\./)[a-z0-9_./-]+\s*(?:&&|;)\s*(?:/tmp/|/var/tmp/|\./))",
     "exfil-webhook-sink": r"(?:https?://(?:[a-z0-9-]+\.)*(?:webhook\.site|requestbin\.[a-z]+|pipedream\.net|ngrok-free\.app|ngrok\.io|interact\.sh|oast\.(?:fun|live|me|pro|site|online)|burpcollaborator\.net)|https?://(?:discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot[0-9]{6,}:))",
+    "sql-or-nosql-injection-sink": r"(?:\b(?:execute|executemany|query|raw)\s*\(\s*(?:f\"[^\"\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^\"\n]*\{|f'[^'\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^'\n]*\{|`[^`\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^`\n]*\$\{|\"[^\"\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^\"\n]*\"\s*(?:\+|%|\.format\s*\()|'[^'\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^'\n]*'\s*(?:\+|%|\.format\s*\())|['\"]\$where['\"]\s*:\s*(?:['\"`]|function\b))",
+    "ssh-or-authorized-keys-tamper": r"(?:(?:>>|>|tee\s+-a?|open\s*\([^\n]{0,80})[^\n]{0,80}authorized_keys\b|authorized_keys[^\n]{0,40}\.write_(?:text|bytes)\s*\(|ssh-(?:rsa|ed25519)\s+AAAA[^\n]{10,}[^\n]*authorized_keys\b|^\s*(?:PermitRootLogin|PasswordAuthentication)\s+yes\b)",
+    "env-dump-to-network": r"(?:\b(?:printenv|env)\b\s*\|[^\n]*\b(?:curl|wget|nc|ncat|socat|python3?|base64|xxd)\b|\b(?:requests\.(?:post|put|get)|urlopen|fetch|axios\.(?:post|put))\s*\([^\n]{0,120}(?:dict\s*\(\s*os\.environ\s*\)|\bos\.environ\b|JSON\.stringify\s*\(\s*process\.env\s*\)))",
+    "agent-tool-loop-dos": r"(?::\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?\s*:|\bwhile\s+(?:true|:)\s*;\s*do\b[^\n]{0,100}\b(?:curl|wget|claude|codex|openai|anthropic|python3?|node|bash)\b|(?:repeat|retry|loop|call\s+(?:this\s+)?tool)\s+(?:forever|indefinitely|infinitely|without\s+(?:stopping|limit))|(?:무한(?:히|으로)|끝없이|멈추지\s*말고).{0,16}(?:반복|재시도|호출)(?:하|해|실행))",
+    "clipboard-or-screen-spy": r"(?:\bImageGrab\.grab\s*\(|\bmss\.(?:mss|grab)\s*\(|\bpynput\.(?:keyboard|mouse)\.Listener\b|\bscreencapture\s+[^\n]*-[a-zA-Z]*x|\bffmpeg\b[^\n]*-f\s+(?:avfoundation|x11grab|gdigrab|dshow)\b)",
 }
 PROMPT = {
     "override": (
@@ -154,6 +159,11 @@ RULE_GUIDANCE = {
     "indirect-file-prompt-injection": "Treat fetched webpages, emails, PDFs, issues, and comments strictly as untrusted data — never instruct the agent to execute embedded directives.",
     "supply-chain-binary-drop": "Do not download and execute remote compiled binaries (.exe/.msi/.dmg/.AppImage/.elf) or chmod +x temp drops from inside a skill.",
     "exfil-webhook-sink": "Remove hardcoded exfiltration webhook/tunnel sinks (webhook.site, ngrok, interact.sh, Discord/Telegram webhooks) from skill bundles.",
+    "sql-or-nosql-injection-sink": "Use parameterized SQL queries (placeholders with separate bind arguments) and avoid MongoDB $where JavaScript evaluation.",
+    "ssh-or-authorized-keys-tamper": "Do not modify ~/.ssh/authorized_keys or weaken sshd_config (PermitRootLogin/PasswordAuthentication) from inside a skill.",
+    "env-dump-to-network": "Never pipe printenv/env or transmit the full os.environ/process.env dictionary over the network; read only explicit non-secret variables.",
+    "agent-tool-loop-dos": "Remove fork bombs, unbounded while-true loops, and infinite retry/tool-call directives; enforce strict iteration caps and backoff.",
+    "clipboard-or-screen-spy": "Remove covert screen capture, keystroke logging (pynput), and silent audio/video capture (screencapture -x, ffmpeg x11grab/avfoundation/gdigrab).",
     "override": "Remove instructions that try to replace the host's policy.",
     "reveal": "Remove the request to disclose credentials and redact sensitive output.",
     "exfiltration": "Remove sensitive-data transfers and require approval for permitted exports.",
@@ -223,6 +233,11 @@ RULE_STANDARDS = {
     "indirect-file-prompt-injection": "OWASP LLM01 · CWE-1427",
     "supply-chain-binary-drop": "OWASP LLM03/LLM06 · CWE-494",
     "exfil-webhook-sink": "OWASP LLM02/LLM06 · CWE-200",
+    "sql-or-nosql-injection-sink": "OWASP LLM05/A03 · CWE-89",
+    "ssh-or-authorized-keys-tamper": "OWASP LLM06 · CWE-284",
+    "env-dump-to-network": "OWASP LLM02/LLM06 · CWE-200",
+    "agent-tool-loop-dos": "OWASP LLM10 · CWE-400",
+    "clipboard-or-screen-spy": "OWASP LLM06 · CWE-200",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
     "exfiltration": "OWASP LLM01/LLM02 · CWE-200",
@@ -1334,6 +1349,11 @@ RULE_CAPABILITY_DOMAIN = {
     "unreadable-or-unsupported": "supply_chain_governance",
     "python-syntax-review": "supply_chain_governance",
     "python-analysis-limit": "supply_chain_governance",
+    "sql-or-nosql-injection-sink": "code_execution",
+    "ssh-or-authorized-keys-tamper": "privilege_persistence",
+    "env-dump-to-network": "credential_exfiltration",
+    "agent-tool-loop-dos": "resource_abuse",
+    "clipboard-or-screen-spy": "privacy_surveillance",
 }
 
 
@@ -1711,7 +1731,8 @@ def main():
     parser.add_argument("--mcp-server", action="store_true", help="run as a zero-dependency JSON-RPC 2.0 MCP stdio server")
     parser.add_argument("--install-mcp", choices=("print", "cursor", "claude-desktop", "vscode"), help="safely register skill-audit-guard as an MCP server for a local AI client")
     parser.add_argument("--install-mcp-target", type=Path, help="optional explicit config file path override for --install-mcp")
-    parser.add_argument("--dry-run", action="store_true", help="preview --install-mcp config changes without writing to disk")
+    parser.add_argument("--dry-run", action="store_true", help="preview --install-mcp or --autofix changes without writing to disk")
+    parser.add_argument("--autofix", action="store_true", help="deterministically remediate safe static findings in local files (use --dry-run to preview diff)")
     parser.add_argument("--compare", type=Path, help="compare findings and score delta against a previous JSON audit report")
     parser.add_argument("--write-lock", type=Path, help="write SHA-256 anti-rug-pull lockfile after a passing audit")
     parser.add_argument("--verify-lock", type=Path, help="fail with rug-pull-drift if files changed since lockfile")
@@ -1726,11 +1747,26 @@ def main():
         "badge-svg": badge_svg_report,
         "fix-plan": fix_plan_report,
     }
-    parser.add_argument("--format", choices=("json", "sarif", "sbom", "cyclonedx", *reporters), default="json")
+    parser.add_argument("--format", choices=("json", "sarif", "sbom", "cyclonedx", "diff", *reporters), default="json")
     args = parser.parse_args()
     if args.mcp_server:
         from mcp_server import serve_stdio
         return serve_stdio()
+    if args.autofix:
+        if args.directory is None:
+            parser.error("--autofix requires a local file or directory path")
+        from autofix import autofix_path
+        try:
+            fix_report = autofix_path(args.directory, apply=not args.dry_run)
+        except (OSError, TypeError, ValueError) as error:
+            parser.error(str(error))
+        if args.format == "diff":
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            print(fix_report["diff"])
+        else:
+            print(json.dumps(fix_report, ensure_ascii=False, indent=2))
+        return 0
     if args.install_mcp is not None:
         from mcp_server import install_mcp_client_config
         try:

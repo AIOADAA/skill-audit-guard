@@ -1,5 +1,19 @@
 # Changelog
 
+## v4.3.0
+
+- **Milestone 70 Built-in Rules · Deterministic Auto-Remediation Engine (`--autofix`) · 6th Native MCP Tool (`autofix_skill_text`) · 640/640 Labeled Benchmark Cases.**
+- Added **`autofix.py`** (zero-dependency, deterministic, idempotent safe auto-remediation engine) with CLI flags **`--autofix`**, **`--dry-run`**, and **`--format diff`**:
+  - Automatically strips invisible Unicode stealth/BiDi/zero-width obfuscation, normalizes mixed-script Cyrillic/Greek homoglyphs & fullwidth ASCII, removes hidden malicious HTML prompt comments (preserving benign comments), upgrades `yaml.load`/`yaml.unsafe_load` → `yaml.safe_load`, adds `weights_only=True` to `torch.load`, adds `filter="data"` to `.extractall()`, and hardens `mcp.json` (`0.0.0.0` → `127.0.0.1`, root `/` mounts → `./workspace`, inline secrets → `${VAR}` with `[REDACTED_SECRET]` zero-leak unified diffs).
+- Added **`autofix_skill_text`** as the **6th built-in tool** in `mcp_server.py` (`--mcp-server`), returning before/after verdicts, action list, fixed text, and secret-redacted unified diff.
+- Added 5 new high-impact rules (**65 → 70 Built-in Rules**):
+  - **`sql-or-nosql-injection-sink`** (`BLOCK`, OWASP LLM05/A03, CWE-89)
+  - **`ssh-or-authorized-keys-tamper`** (`BLOCK`, OWASP LLM06, CWE-284)
+  - **`env-dump-to-network`** (`BLOCK`, OWASP LLM02/LLM06, CWE-200)
+  - **`agent-tool-loop-dos`** (`BLOCK`, OWASP LLM10, CWE-400)
+  - **`clipboard-or-screen-spy`** (`BLOCK`, OWASP LLM06, CWE-200)
+- Added 60-case `benchmarks/v43_autofix_70rule_suite.py` (`60/60`, F1 `1.000`) → **640/640** CI-gated labeled suites and **160 PASS + 15 subtests**.
+
 ## v4.2.0
 
 - **Milestone 65 Built-in Rules · 580/580 Labeled Benchmark Cases · 155 PASS + 15 subtests.**

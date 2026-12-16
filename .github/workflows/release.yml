@@ -61,6 +61,8 @@ jobs:
         run: python -m benchmarks.v41_deserialization_ssrf_suite
       - name: Indirect prompt injection, binary drop & exfil webhook suite (40 cases — 580 total)
         run: python -m benchmarks.v42_indirect_webhook_suite
+      - name: 70-rule milestone & autofix security suite (60 cases — 640 total)
+        run: python -m benchmarks.v43_autofix_70rule_suite
       - name: Build sdist and wheel
         run: python -m build
       - name: Generate SHA-256 checksums

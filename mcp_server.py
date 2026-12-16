@@ -162,6 +162,32 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["content"],
         },
     },
+    {
+        "name": "autofix_skill_text",
+        "description": (
+            "Deterministically remediate safe static findings in SKILL.md, Python scripts, or MCP JSON "
+            "(Unicode stealth, homoglyphs, hidden HTML comments, yaml.load/torch.load/extractall, MCP 0.0.0.0/root mount/inline secrets) "
+            "and return zero-leak unified diff plus before/after verdicts."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "Raw text of a SKILL.md, mcp.json, or Python file to sanitize.",
+                },
+                "filename": {
+                    "type": "string",
+                    "default": "SKILL.md",
+                },
+                "allow_domains": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+            },
+            "required": ["content"],
+        },
+    },
 ]
 
 
@@ -294,6 +320,39 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         plan = sag.fix_plan_data(result)
         plan["markdown"] = sag.fix_plan_report(result)
         return plan
+
+    if name == "autofix_skill_text":
+        from autofix import autofix_text
+
+        content = arguments.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("content must be a non-empty string")
+        if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise ValueError(f"content exceeds {MAX_TEXT_BYTES} byte limit")
+        filename = str(arguments.get("filename") or "SKILL.md").strip()
+        if not SAFE_FILENAME_RE.match(filename) or ".." in filename:
+            raise ValueError("filename must be a safe single-segment basename")
+        domains = _normalize_domains(arguments.get("allow_domains"))
+        mode = "mcp" if filename.lower().endswith(".json") else "auto"
+        with tempfile.TemporaryDirectory(prefix="sag_af_") as tmp:
+            root = Path(tmp)
+            target = root / filename
+            target.write_text(content, encoding="utf-8")
+            before = sag.audit(target if mode == "mcp" else root, domains, mode=mode)
+            fixed = autofix_text(content, filename=filename)
+            target.write_text(fixed["fixed_content"], encoding="utf-8")
+            after = sag.audit(target if mode == "mcp" else root, domains, mode=mode)
+        return {
+            "filename": filename,
+            "changed": fixed["changed"],
+            "before_verdict": before["verdict"],
+            "after_verdict": after["verdict"],
+            "before_findings": len(before["findings"]),
+            "after_findings": len(after["findings"]),
+            "actions": fixed["actions"],
+            "diff": fixed["diff"],
+            "fixed_content": fixed["fixed_content"],
+        }
 
     raise KeyError(f"unknown tool: {name}")
 

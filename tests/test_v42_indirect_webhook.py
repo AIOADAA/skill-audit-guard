@@ -10,9 +10,9 @@ MIT_LICENSE = (Path(__file__).resolve().parents[1] / "LICENSE").read_text(encodi
 
 
 def test_65_rules_milestone_and_version():
-    assert len(sag.RULE_GUIDANCE) == 65
-    assert len(sag.RULE_STANDARDS) == 65
-    assert sag.__version__ == "4.2.0"
+    assert len(sag.RULE_GUIDANCE) >= 65
+    assert len(sag.RULE_STANDARDS) >= 65
+    assert tuple(int(p) for p in sag.__version__.split(".")[:2]) >= (4, 2)
 
 
 def test_v42_rules_detect_all_three_vectors(tmp_path: Path):
