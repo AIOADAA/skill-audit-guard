@@ -23,7 +23,10 @@ EGRESS_STAGE_RULES = frozenset({
     "exfiltration",
 })
 
-REF_PATH_RE = re.compile(r"(?:^|[\s(`'\"])(?:\./)?([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){0,4}\.(?:py|sh|ps1|js|ts|json|toml|yaml|yml|txt))")
+REF_PATH_RE = re.compile(
+    r"""(?:^|[\s('"\x60])(?:\./)?([\w.-]+(?:/[\w.-]+){0,11}\.(?:py|sh|ps1|[mc]?[jt]s|bash|zsh|json|toml|ya?ml|txt))(?![\w./-])""",
+    re.IGNORECASE,
+)
 
 
 def inspect_bundle(files: dict[str, str], existing_hits: list[dict]):
@@ -33,10 +36,12 @@ def inspect_bundle(files: dict[str, str], existing_hits: list[dict]):
     edges: list[dict[str, str]] = []
 
     if skill_key:
-        skill_text = norm_files[skill_key]
+        skill_text = norm_files[skill_key].replace("\\", "/")
         seen_targets: set[str] = set()
         for match in REF_PATH_RE.finditer(skill_text):
-            candidate = match.group(1).lstrip("./")
+            candidate = match.group(1)
+            if ".." in candidate.split("/"):
+                continue
             if candidate in norm_files and candidate != skill_key and candidate not in seen_targets:
                 seen_targets.add(candidate)
                 edges.append({"source": skill_key, "target": candidate})

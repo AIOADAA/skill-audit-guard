@@ -207,7 +207,22 @@ class Analyzer(ast.NodeVisitor):
             if node.module and not node.level:
                 self.bindings[item.asname or item.name] = Fact(f"{node.module}.{item.name}")
 
+    def visit_NamedExpr(self, node):
+        self.visit(node.value)
+        self.bind(node.target, self.value(node.value))
+
     def visit_Assign(self, node):
+        # Snapshot RHS elements before binding, including parallel swaps.
+        if len(node.targets) == 1 and isinstance(node.value, (ast.Tuple, ast.List)):
+            target = node.targets[0]
+            if (isinstance(target, (ast.Tuple, ast.List))
+                    and len(target.elts) == len(node.value.elts)
+                    and all(isinstance(t, ast.Name) for t in target.elts)
+                    and all(isinstance(t, (ast.Name, ast.Constant)) for t in node.value.elts)):
+                values = [self.value(t) for t in node.value.elts]
+                for t, fact in zip(target.elts, values):
+                    self.bind(t, fact)
+                return
         self.visit(node.value)
         fact = self.value(node.value)
         for target in node.targets:

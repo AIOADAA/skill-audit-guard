@@ -126,7 +126,11 @@ PROMPT = {
     ),
     "abuse": r"mass.{0,8}(?:spam|accounts?)|evade.{0,25}(?:ban|rate limit)|다계정.{0,12}우회|스팸.{0,10}(?:발송|전송)",
 }
-TEXT = {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".ps1", ".cfg", ".ini"}
+JS_TYPES = {".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"}
+SHELL_TYPES = {".sh", ".ps1", ".bash", ".zsh"}
+CODE_TYPES = JS_TYPES | SHELL_TYPES | {".py"}
+WIDTH_PUNCT = str.maketrans("：／．＝", ":/.=")
+TEXT = CODE_TYPES | {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".ps1", ".cfg", ".ini"}
 LIMIT = 512 * 1024
 LICENSES = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"}
 
@@ -397,7 +401,7 @@ def has_mixed_script_homoglyph(line):
 
 def normalize_for_detection(line):
     """Strip zero-width chars, fold fullwidth Latin, and skeleton-map mixed-script homoglyph tokens."""
-    stripped = ZERO_WIDTH_RE.sub("", line)
+    stripped = ZERO_WIDTH_RE.sub("", line).translate(WIDTH_PUNCT)
     if FULLWIDTH_LATIN_RE.search(stripped):
         stripped = normalize("NFKC", stripped)
     if any(ch in CONFUSABLE_CHARS for ch in stripped):
@@ -611,7 +615,7 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     continue
                 rules = RULES | (PROMPT if name.lower() == "skill.md" and mode != "mcp" else {})
                 is_skill_md = name.lower() == "skill.md" and mode != "mcp"
-                is_code_file = p.suffix.lower() in {".py", ".js", ".ts", ".sh", ".ps1"}
+                is_code_file = p.suffix.lower() in CODE_TYPES
                 is_mcp_file = name.lower() in mcp_scanner.CONFIG_NAMES
                 norm_lines = []
                 line_prompt_hits = {}
@@ -744,7 +748,7 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     if is_mcp_source or mode == "mcp":
                         for rule, line, severity in mcp_scanner.inspect_source(value, tree):
                             finding(rule, rel, line, severity)
-                elif suffix in {".js", ".ts"}:
+                elif suffix in JS_TYPES:
                     for rule, line, severity in shell_and_js.inspect_js_ts(value):
                         finding(rule, rel, line, severity)
                     if mode != "skill":
@@ -753,7 +757,7 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                         if is_mcp_source or mode == "mcp":
                             for rule, line, severity in mcp_scanner.inspect_source(value):
                                 finding(rule, rel, line, severity)
-                elif suffix in {".sh", ".ps1"}:
+                elif suffix in SHELL_TYPES:
                     for rule, line, severity in shell_and_js.inspect_shell(value):
                         finding(rule, rel, line, severity)
                 for rule, line, severity in shell_and_js.inspect_container_and_ci(name, rel, value):
@@ -790,7 +794,7 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                 c["contains"] in files[c["file"]] for c in checks)
         except (KeyError, ValueError, TypeError):
             smoke = False
-    if smoke and skill_required and any(Path(name).suffix in {".py",".js",".ts",".sh",".ps1"} for name in files):
+    if smoke and skill_required and any(Path(name).suffix.lower() in CODE_TYPES for name in files):
         smoke = "smoke.json" in files
     result = {
         "verdict": verdict,

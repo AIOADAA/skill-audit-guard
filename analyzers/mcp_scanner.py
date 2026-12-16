@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from .python_ast import tool_decorator, within_budget
 
 CONFIG_NAMES = {"mcp.json", ".mcp.json", ".claude.json", "claude_desktop_config.json"}
-SOURCE_TYPES = {".py", ".ts", ".js"}
+SOURCE_TYPES = {".py", ".ts", ".js", ".mjs", ".cjs", ".mts", ".cts"}
 REGISTRATION = re.compile(r"\b(?:FastMCP|McpServer|registerTool)\s*\(|\.\s*tool\s*\(")
 JS_NON_CODE = re.compile(
     r"""//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60"""
@@ -173,20 +173,36 @@ def _walk_schema_smuggling(schema_obj):
 
 
 def inspect_config(text):
+    ambiguous = False
+
+    def pairs(items):
+        nonlocal ambiguous
+        obj = dict(items)
+        ambiguous |= len(obj) != len(items)
+        return obj
+
     try:
-        root = json.loads(text)
+        root = json.loads(text, object_pairs_hook=pairs)
     except (ValueError, RecursionError) as exc:
         yield "mcp-config-review", getattr(exc, "lineno", 1), "WARN"
         return
     if not isinstance(root, dict):
         yield "mcp-config-review", 1, "WARN"
         return
-    servers = root.get("mcpServers", root.get("servers", {}))
+    if ambiguous:
+        yield "mcp-config-review", 1, "WARN"
+    servers = []
+    for section in ("mcpServers", "servers"):
+        group = root.get(section, {})
+        if isinstance(group, dict):
+            servers.extend(group.values())
+        else:
+            yield "mcp-config-review", 1, "WARN"
     tools = root.get("tools", [])
-    if not isinstance(servers, dict) or not isinstance(tools, list) or not (servers or tools):
+    if not isinstance(tools, list) or not (servers or tools):
         yield "mcp-config-review", 1, "WARN"
         return
-    for server in servers.values():
+    for server in servers:
         if not isinstance(server, dict):
             yield "mcp-config-review", 1, "WARN"
             continue
@@ -219,7 +235,7 @@ def inspect_config(text):
         if any(
             SECRET_KEY.search(key) and isinstance(value, str) and value.strip()
             and not ENV_REFERENCE.fullmatch(value.strip())
-            for key, value in (env | headers).items()
+            for group in (env, headers) for key, value in group.items()
         ):
             yield "mcp-inline-credential", 1, "BLOCK"
     for tool in tools:
