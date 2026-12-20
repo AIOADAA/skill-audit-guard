@@ -1,6 +1,6 @@
-# Skill Audit Guard (`v4.3.0`)
+# Skill Audit Guard (`v4.4.0`)
 
-[한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/doflow-portfolio/scanner/) · [MCP Visual Inspector](https://aioadaa.github.io/doflow-portfolio/mcp-inspector/) · [MCP Runtime Guard Simulator](https://aioadaa.github.io/doflow-portfolio/mcp-runtime/) · [Interactive Research Lab](https://aioadaa.github.io/doflow-portfolio/research/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
+[한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/scanner/) · [MCP Visual Inspector](https://aioadaa.github.io/mcp-inspector/) · [MCP Runtime Guard Simulator](https://aioadaa.github.io/mcp-runtime/) · [Interactive Research Lab](https://aioadaa.github.io/research/empirical-study-2027/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
 **Offline, zero-dependency static security auditor for AI agent skill bundles (`SKILL.md`) and Model Context Protocol (MCP) configurations.**
 
@@ -8,7 +8,7 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 
 ---
 
-## Key Capabilities (`v4.3.0` · 70 Built-in Rules · 11 Output Formats · Deterministic Auto-Fix · 6-Tool MCP Server)
+## Key Capabilities (`v4.4.0` · 70 Built-in Rules · 11 Output Formats · Deterministic Auto-Fix · 6-Tool MCP Server)
 
 | Defense Layer | What It Detects / Provides |
 |---|---|
@@ -17,8 +17,8 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 | **Python AST & MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning, cross-server tool shadowing & nested `inputSchema`/`parameters` smuggling (`mcp-schema-smuggling`) · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
 | **Supply-Chain, Runtime & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Container escape (`container-escape`: `--pid=host`, `SYS_ADMIN`, `nsenter`) · Sleeper AI config tampering (`ai-config-tampering`: writes to `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `claude_desktop_config.json`) · Cloud IMDS & OS keychain theft (`imds-or-keychain-theft`: `169.254.169.254`, `security find-generic-password`, `pbpaste`) · Git hook / shell profile persistence (`git-hook-persistence`) & Zip-Slip `.extractall()` (`archive-path-traversal`) · Local MCP auto-discovery (`--discover-mcp`) · Starter policy generator (`--init-rules`) · SHA-256 lockfiles (`--write-lock` / `--verify-lock`) · Regression diffing (`--compare prev.json`) · Custom `--rules` · 8-way parallel `--github --recursive-skills` |
 | **11 Zero-Leak Output Formats** | `json` · `sarif` (2.1.0, GitHub Code Scanning) · `cyclonedx` (CycloneDX 1.5 enterprise SBOM) · `sbom` (`skill-audit-sbom/v1`) · `fix-plan` (prioritized P0/P1 remediation checklist) · `diff` (secret-redacted `--autofix` unified diff) · `badge-svg` (`A+`–`F`) · `github-comment` (sticky PR comment) · `markdown` · `html` · `text` |
-| **Deep Analyzers & Threat Graph (`v4.3.0`)** | 5 hardened stdlib modules (`180 PASS + 15 subtests`, including 20 boundary-contract tests): `python_ast.py` (variable binding & constant tracking), `mcp_scanner.py` (config/schema/missing & duplicate fields), `supply_chain.py` (typosquat), `shell_and_js.py` (`$IFS`/hex/piped-sh obfuscation, cron/systemd/miner persistence, JS/Shell file recognition), and `bundle_graph.py` (`SKILL.md` → script reference graph with Korean & nested path resolution) |
-| **Native Zero-Dep MCP Server & Auto-Fix (`v4.3.0`)** | Run `skill-audit-guard --mcp-server` (or auto-register via `--install-mcp cursor\|claude-desktop\|vscode --dry-run`) to expose **6 tools** (`audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, `discover_local_mcp`, `generate_fix_plan`, **`autofix_skill_text`**) over JSON-RPC 2.0 stdio with `0` external deps · Pair with companion Layer-2 **`mcp-runtime-guard`** ([Live Simulator](https://aioadaa.github.io/doflow-portfolio/mcp-runtime/)) for runtime stdio rug-pull & secret protection |
+| **Deep Analyzers & Threat Graph (`v4.4.0`)** | 5 hardened stdlib modules (`184 PASS + 15 subtests`, including 20 boundary-contract tests + 4 empirical FP-calibration guards): `python_ast.py` (variable binding & constant tracking), `mcp_scanner.py` (config/schema/missing & duplicate fields), `supply_chain.py` (typosquat), `shell_and_js.py` (`$IFS`/hex/piped-sh obfuscation, cron/systemd/miner persistence, JS/Shell file recognition, RegExp `.exec()` disambiguation), and `bundle_graph.py` (`SKILL.md` → script reference graph with Korean & nested path resolution) |
+| **Native Zero-Dep MCP Server & Auto-Fix (`v4.4.0`)** | Run `skill-audit-guard --mcp-server` (or auto-register via `--install-mcp cursor\|claude-desktop\|vscode --dry-run`) to expose **6 tools** (`audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, `discover_local_mcp`, `generate_fix_plan`, **`autofix_skill_text`**) over JSON-RPC 2.0 stdio with `0` external deps · Pair with companion Layer-2 **`mcp-runtime-guard`** ([Live Simulator](https://aioadaa.github.io/mcp-runtime/)) for runtime stdio rug-pull & secret protection |
 
 ---
 
