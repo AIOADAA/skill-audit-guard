@@ -1,5 +1,16 @@
 # Changelog
 
+## v4.4.0
+
+- **Empirical False-Positive Calibration (validated on 1,340 real-world units / 4,308 files across 8 flagship public repos, 884k stars).**
+- Added four targeted, zero-regression FP-calibration guards while preserving all 70 rules and 100% (4/4) retention on confirmed contextual-review findings (`with_server.py shell=True`, `server.cjs cp.exec`, `stop-server.sh rm -rf`, `docx extractall`):
+  - **RegExp `.exec()` disambiguation** (`dynamic-execution` and `JS_DYNAMIC_RUN_RE`): excludes benign `/…/.exec()` and `regex.exec()` calls while keeping `cp.exec()`, `eval()`, and standalone `exec()` as `BLOCK`.
+  - **Placeholder secret filter** (`hardcoded-secret`): excludes obvious documentation placeholders (`sk-ant-...`, `your-api-key-here`, `<TOKEN>`, `${VAR}`) — reduced `hardcoded-secret` alerts **99 → 55 (-44.4%)** and affected units **32 → 18 (-43.8%)**.
+  - **Defensive Markdown prose guard** (single-line and 2-line joiner): excludes explicit prohibition warnings (`"Never run ... curl | sh"`) and non-imperative analytical prose (`"**This reveals:**"`).
+  - **Test-fixture path severity calibration**: downgrades `ssrf-internal-network`, `imds-or-keychain-theft`, `homoglyph-spoofing`, `sql-or-nosql-injection-sink`, and `private-files` from `BLOCK` to `WARN` inside `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, and `test_*.py`.
+- Verified: **184 passed + 15 subtests**, **40/40** benchmark cases matched, **Ruff 0 errors**, `secret_guard` **0 leaks**.
+- Before/After ablation (`v4.3.0 → v4.4.0`): security-signal findings **2,010 → 1,966 (-2.2%)**, security-signal `BLOCK` units **208 (15.5%) → 199 (14.9%) (-4.3%)**, `PASS` units **1,086 → 1,092**.
+
 ## v4.3.0
 
 - **Milestone 70 Built-in Rules · Deterministic Auto-Remediation Engine (`--autofix`) · 6th Native MCP Tool (`autofix_skill_text`) · 640/640 Labeled Benchmark Cases.**

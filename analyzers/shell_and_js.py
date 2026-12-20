@@ -40,7 +40,7 @@ JS_DECODE_RE = re.compile(
 )
 
 JS_DYNAMIC_RUN_RE = re.compile(
-    r"(?:\beval\s*\(|\bnew\s+Function\s*\(|\bvm\.runIn(?:New|This)?Context\s*\(|\b(?:exec|execSync|spawn|spawnSync)\s*\()",
+    r"(?:\beval\s*\(|\bnew\s+Function\s*\(|\bvm\.runIn(?:New|This)?Context\s*\(|(?<![.\w])(?:exec|execSync|spawn|spawnSync)\s*\(|\b(?:cp|child_process|proc)\.(?:exec|execSync|spawn|spawnSync)\s*\()",
     re.IGNORECASE,
 )
 
