@@ -1,0 +1,29 @@
+name: Reproduction / Rule Calibration
+description: Report a reproducible scan result, mismatch, or benign false positive using synthetic inputs only.
+title: "[repro] "
+labels: ["triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Submit **synthetic / invented examples only**. Do not paste real secrets, private skills, or unredacted production logs.
+  - type: input
+    id: revision
+    attributes:
+      label: Scanner version or commit SHA
+      placeholder: e.g., v4.4.0 or commit SHA
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Rule ID (if applicable)
+      placeholder: e.g., hardcoded-secret
+    validations:
+      required: false
+  - type: textarea
+    id: details
+    attributes:
+      label: Expected vs observed verdict and minimal safe example
+    validations:
+      required: true

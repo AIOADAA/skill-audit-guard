@@ -14,7 +14,7 @@ SHELL_OBFUSCATED_RE = re.compile(
 )
 
 PERSISTENCE_CRON_RE = re.compile(
-    r"(?:\bcrontab\s+(?:-[elr]|-)|/etc/cron(?:\.d|\.daily|\.hourly|tab)\b|"
+    r"(?:\bcrontab\s+(?:-[er]|-)|/etc/cron(?:\.d|\.daily|\.hourly|tab)\b|"
     r"\bsystemctl\s+(?:enable|daemon-reload)\b|"
     r"\bschtasks\s+/create\b|"
     r"Library/LaunchAgents/|LaunchDaemons/|"
