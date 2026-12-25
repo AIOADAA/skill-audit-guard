@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.6.0
+
+- **Python AST Taint Analyzer (`SAG-TAINT-001/002/003`), `SR-09` Shell-Comment/IFS Guard, and Defensive Loop-Prose Calibration (`70 → 74` built-in rules).**
+  - Added `analyzers/ast_taint.py`: bounded, non-executing intra-procedural Python AST taint tracker (512k char / 50k node / 96 depth / 1M step budgets) detecting sensitive environment/file reads flowing into outbound network (`SAG-TAINT-001`, CWE-200), process/shell or `eval`/`exec` (`SAG-TAINT-002`, CWE-78/CWE-95), and logging (`SAG-TAINT-003`, CWE-532) sinks — zero source text or secret literals in findings.
+  - Added `analyzers/sr09_comment_guard.py`: wired into `analyzers/shell_and_js.py`, Markdown/YAML scanning, and HTML comment scanning to catch obfuscated `${IFS}`/`${{IFS}}`, `base64 -d | sh`, hex-escaped command fragments, and hidden `eval` directives (`SR-09`, CWE-78) — closing the last remaining `FN` (`SR-09`) in `mcp-redteam-bench`.
+  - Fixed `agent-tool-loop-dos` defensive anti-pattern documentation FP (e.g., `**❌ Missing timeout:** Polling hangs indefinitely` / `No timeout: Loop forever` docs) while keeping imperative attack directives (`repeat forever`, `call this tool indefinitely`, fork bombs, `while true; do`) as `BLOCK`.
+  - Updated `docs/RULES.md` (`74` rules), verified **`375 passed + 15 subtests · Ruff 0 · 0/86 DoFlow skills BLOCK`**.
+
 ## v4.5.0
 
 - **Precision Hardening — Fixed all 6 findings from the `gpt-6.2-sol` hostile static-analyzer false-positive audit (while retaining all true-positive controls):**

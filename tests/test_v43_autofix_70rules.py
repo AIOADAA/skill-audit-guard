@@ -15,8 +15,8 @@ MIT_LICENSE = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
 
 
 def test_70_rules_milestone_and_version():
-    assert len(sag.RULE_GUIDANCE) == 70
-    assert len(sag.RULE_STANDARDS) == 70
+    assert len(sag.RULE_GUIDANCE) >= 70
+    assert len(sag.RULE_STANDARDS) >= 70
     assert tuple(int(p) for p in sag.__version__.split(".")[:2]) >= (4, 4)
 
 

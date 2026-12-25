@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from . import sr09_comment_guard
+
 SHELL_OBFUSCATED_RE = re.compile(
     r"(?:\b(?:curl|wget|bash|sh|nc|python3?)\s*\$\{?IFS\}?|"
     r"\$\{?IFS\}?[^\n]{0,30}\b(?:curl|wget|bash|sh|nc|python3?)\b|"
@@ -48,7 +50,7 @@ DOCKER_FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)", re.IGN
 GH_USES_RE = re.compile(r"""^\s*-?\s*uses\s*:\s*['"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#'"]+)['"]?""")
 
 
-def inspect_shell(text: str):
+def inspect_shell(text: str, filename: str = "run.sh"):
     """Inspect shell or PowerShell scripts for multi-stage obfuscation and scheduled/service persistence."""
     seen_obf = seen_pers = False
     for lineno, line in enumerate(text.splitlines(), 1):
@@ -61,6 +63,8 @@ def inspect_shell(text: str):
         if not seen_pers and PERSISTENCE_CRON_RE.search(line):
             seen_pers = True
             yield "persistence-cron-service", lineno, "BLOCK"
+    for row in sr09_comment_guard.scan(text, filename):
+        yield row["rule_id"], row["line"], "BLOCK"
 
 
 JS_ASSIGN_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(.+)")

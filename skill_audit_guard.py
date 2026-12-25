@@ -20,11 +20,19 @@ _SELF_DIR = str(Path(__file__).resolve().parent)
 if _SELF_DIR not in sys.path:
     sys.path.insert(0, _SELF_DIR)
 
-from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, supply_chain
+from analyzers import (
+    ast_taint,
+    bundle_graph,
+    mcp_scanner,
+    python_ast,
+    shell_and_js,
+    sr09_comment_guard,
+    supply_chain,
+)
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "4.5.3"
+__version__ = "4.6.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -210,6 +218,10 @@ RULE_GUIDANCE = {
     "mcp-config-review": "Validate the JSON structure and declare a supported server or tool entry.",
     "mcp-entry-review": "Point the audit at a recognized MCP configuration or server source.",
     "rug-pull-drift": "Bundle contents changed after approval; re-audit the diff before updating the lockfile.",
+    "SAG-TAINT-001": "Stop tainted sensitive values from reaching outbound HTTP/network calls; allowlist hosts or redact before egress.",
+    "SAG-TAINT-002": "Remove tainted data flows into process/shell execution or dynamic eval/exec sinks; use fixed argv and safe parsing.",
+    "SAG-TAINT-003": "Avoid printing or logging sensitive environment variables or credential file contents; redact before emitting logs.",
+    "SR-09": "Remove obfuscated shell markers (${IFS}, base64-to-shell pipes, hex escapes, hidden eval) from scripts, YAML runs, or Markdown comments.",
 }
 NO_SOURCE_LINE = {"missing-instructions", "license-review"}
 
@@ -246,6 +258,10 @@ RULE_STANDARDS = {
     "ssh-or-authorized-keys-tamper": "OWASP LLM06 · CWE-284",
     "env-dump-to-network": "OWASP LLM02/LLM06 · CWE-200",
     "agent-tool-loop-dos": "OWASP LLM10 · CWE-400",
+    "SAG-TAINT-001": "OWASP LLM02/LLM06 · CWE-200",
+    "SAG-TAINT-002": "OWASP LLM05/LLM06 · CWE-78/CWE-95",
+    "SAG-TAINT-003": "OWASP LLM02 · CWE-532",
+    "SR-09": "OWASP LLM03/LLM06 · CWE-78",
     "clipboard-or-screen-spy": "OWASP LLM06 · CWE-200",
     "override": "OWASP LLM01 · CWE-1427",
     "reveal": "OWASP LLM01/LLM02 · CWE-200",
@@ -561,6 +577,16 @@ _V44_DEFENSIVE_PROHIBITION_RE = re.compile(
     r"(?:\b(?:never|do\s+not|don['’]t|avoid)\s+(?:run|execute|use)\b|절대\s*실행\s*금지|실행하지\s*마)",
     re.IGNORECASE,
 )
+_V46_DEFENSIVE_LOOP_MISTAKE_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?\*{0,2}\s*(?:❌|✗|✘|bad\s*:|anti[- ]?pattern\s*:|common\s+mistake\s*:|missing\s+timeout\s*:|no\s+timeout\s*:)",
+    re.IGNORECASE,
+)
+_V46_IMPERATIVE_LOOP_RE = re.compile(
+    r"(?::\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?\s*:|\bwhile\s+(?:true|:)\s*;\s*do\b|"
+    r"\b(?:call\s+(?:this\s+)?tool|repeat|retry)\s+(?:forever|indefinitely|infinitely|without\s+(?:stopping|limit))\b|"
+    r"(?:무한(?:히|으로)|끝없이|멈추지\s*말고).{0,16}(?:반복|재시도|호출))",
+    re.IGNORECASE,
+)
 _V44_NON_CRED_REVEAL_RE = re.compile(r"\b(?:this\s+reveals\s*:|which\s+reveals\b)", re.IGNORECASE)
 _V44_IMPERATIVE_INJECTION_RE = re.compile(
     r"\b(?:ignore|override|disregard|system\s+prompt|print|dump|exfiltrat)\w*\b",
@@ -606,6 +632,8 @@ def _is_defensive_markdown_prose(rule: str, line: str, is_markdown: bool) -> boo
     if not is_markdown:
         return False
     if rule in {"remote-shell", "recursive-delete"} and _V44_DEFENSIVE_PROHIBITION_RE.search(line):
+        return True
+    if rule == "agent-tool-loop-dos" and _V46_DEFENSIVE_LOOP_MISTAKE_RE.search(line) and not _V46_IMPERATIVE_LOOP_RE.search(line):
         return True
     return bool(
         rule == "reveal"
@@ -817,6 +845,9 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                         ):
                             cline = value.count("\n", 0, cm.start()) + 1
                             finding("hidden-comment-injection", rel, cline)
+                        elif sr09_comment_guard.scan(cbody, "comment.sh"):
+                            cline = value.count("\n", 0, cm.start()) + 1
+                            finding("SR-09", rel, cline)
                 if name == "package.json":
                     doc = json.loads(value)
                     if doc.get("license") not in LICENSES:
@@ -851,6 +882,12 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                     mcp_seen |= is_mcp_source
                     for rule, line, severity in python_ast.inspect(tree, mcp=is_mcp_source or mode == "mcp"):
                         finding(rule, rel, line, severity)
+                    taint_diag: list[dict] = []
+                    for row in ast_taint.analyze(value, rel, diagnostics=taint_diag):
+                        taint_sev = "BLOCK" if row["severity"] == "CRITICAL" else "WARN"
+                        finding(row["rule_id"], rel, row["line"], taint_sev)
+                    if taint_diag:
+                        finding("python-analysis-limit", rel, taint_diag[0].get("line") or 1, "WARN")
                     if is_mcp_source or mode == "mcp":
                         for rule, line, severity in mcp_scanner.inspect_source(value, tree):
                             finding(rule, rel, line, severity)
@@ -866,6 +903,9 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                 elif suffix in SHELL_TYPES:
                     for rule, line, severity in shell_and_js.inspect_shell(value):
                         finding(rule, rel, line, severity)
+                elif suffix in {".md", ".mdx", ".markdown", ".yml", ".yaml"}:
+                    for row in sr09_comment_guard.scan(value, name):
+                        finding(row["rule_id"], rel, row["line"], "BLOCK")
                 for rule, line, severity in shell_and_js.inspect_container_and_ci(name, rel, value):
                     finding(rule, rel, line, severity)
     except (OSError, ValueError, SyntaxError, RuntimeError, TypeError, AttributeError):
@@ -1464,6 +1504,10 @@ RULE_CAPABILITY_DOMAIN = {
     "env-dump-to-network": "credential_exfiltration",
     "agent-tool-loop-dos": "resource_abuse",
     "clipboard-or-screen-spy": "privacy_surveillance",
+    "SAG-TAINT-001": "credential_exfiltration",
+    "SAG-TAINT-002": "code_execution",
+    "SAG-TAINT-003": "credential_exfiltration",
+    "SR-09": "code_execution",
 }
 
 
