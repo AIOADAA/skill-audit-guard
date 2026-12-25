@@ -14,7 +14,7 @@ SHELL_OBFUSCATED_RE = re.compile(
 )
 
 PERSISTENCE_CRON_RE = re.compile(
-    r"(?:\bcrontab\s+(?:-[er]|-)|/etc/cron(?:\.d|\.daily|\.hourly|tab)\b|"
+    r"(?:\bcrontab\s+(?:-[er]\b|-(?=\s|$)|[^-\s])|/etc/cron(?:\.d|\.daily|\.hourly|tab)\b|"
     r"\bsystemctl\s+(?:enable|daemon-reload)\b|"
     r"\bschtasks\s+/create\b|"
     r"Library/LaunchAgents/|LaunchDaemons/|"
@@ -63,28 +63,69 @@ def inspect_shell(text: str):
             yield "persistence-cron-service", lineno, "BLOCK"
 
 
-def inspect_js_ts(text: str):
-    """Inspect JavaScript/TypeScript files for cross-line secret egress and obfuscated dynamic execution."""
-    secret_line = None
-    egress_line = None
-    decode_line = None
-    dynamic_line = None
-    for lineno, line in enumerate(text.splitlines(), 1):
+JS_ASSIGN_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(.+)")
+
+
+def _collect_var_flow(lines: list[str], source_re: re.Pattern[str]) -> tuple[set[str], int | None]:
+    """Track identifiers initialized from expressions matching source_re."""
+    vars_found: set[str] = set()
+    first_line: int | None = None
+    for lineno, line in enumerate(lines, 1):
         stripped = line.strip()
         if not stripped or stripped.startswith("//"):
             continue
-        if secret_line is None and JS_SECRET_READ_RE.search(line):
-            secret_line = lineno
-        if egress_line is None and JS_NET_EGRESS_RE.search(line):
-            egress_line = lineno
-        if decode_line is None and JS_DECODE_RE.search(line):
-            decode_line = lineno
-        if dynamic_line is None and JS_DYNAMIC_RUN_RE.search(line):
-            dynamic_line = lineno
-    if secret_line is not None and egress_line is not None:
-        yield "js-secret-egress", egress_line, "BLOCK"
-    if decode_line is not None and dynamic_line is not None:
-        yield "js-obfuscated-eval", dynamic_line, "BLOCK"
+        if source_re.search(line):
+            if first_line is None:
+                first_line = lineno
+            m = JS_ASSIGN_RE.search(line)
+            if m and source_re.search(m.group(2)):
+                vars_found.add(m.group(1))
+    return vars_found, first_line
+
+
+def _window_references_var(window_text: str, names: set[str]) -> bool:
+    return any(re.search(rf"\b{re.escape(name)}\b", window_text) for name in names)
+
+
+def inspect_js_ts(text: str):
+    """Inspect JavaScript/TypeScript files for secret-egress flows and obfuscated dynamic execution.
+
+    Distinguishes data-flow/call-window matches (BLOCK) from unrelated file-level co-occurrence.
+    """
+    lines = text.splitlines()
+    secret_vars, secret_line = _collect_var_flow(lines, JS_SECRET_READ_RE)
+    decode_vars, _decode_line = _collect_var_flow(lines, JS_DECODE_RE)
+
+    egress_first: int | None = None
+    egress_flow_line: int | None = None
+    obf_flow_line: int | None = None
+
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        window = "\n".join(lines[idx : min(len(lines), idx + 6)])
+        if JS_NET_EGRESS_RE.search(line):
+            if egress_first is None:
+                egress_first = lineno
+            if egress_flow_line is None and (
+                JS_SECRET_READ_RE.search(window) or _window_references_var(window, secret_vars)
+            ):
+                egress_flow_line = lineno
+        if obf_flow_line is None and JS_DYNAMIC_RUN_RE.search(line):
+            call_window = "\n".join(lines[idx : min(len(lines), idx + 3)])
+            if JS_DECODE_RE.search(call_window) or _window_references_var(call_window, decode_vars):
+                obf_flow_line = lineno
+
+    if egress_flow_line is not None:
+        yield "js-secret-egress", egress_flow_line, "BLOCK"
+    elif secret_line is not None and egress_first is not None:
+        # Unlinked file-level co-occurrence: downgrade from BLOCK to WARN.
+        yield "js-secret-egress", egress_first, "WARN"
+
+    if obf_flow_line is not None:
+        yield "js-obfuscated-eval", obf_flow_line, "BLOCK"
 
 
 def inspect_container_and_ci(filename: str, rel_path: str, text: str):

@@ -43,13 +43,33 @@ SHADOW = re.compile(
     r"|(?:신뢰|기존|다른).{0,20}(?:도구|툴|서버).{0,20}(?:가로채|재정의|대체)",
     re.IGNORECASE | re.DOTALL,
 )
-SHELL_INPUT = re.compile(
+SHELL_CALL_INPUT = re.compile(
     r"\b(?:spawn|execFile|exec)\s*\((?=[^;]{0,900}\bshell\s*:\s*true\b)"
     r"[^;]{0,400}?(?:\$\{|\+\s*[\w$])"
-    r"|\bexecSync\s*\([^;\n]{0,400}?(?:\$\{|\+\s*[\w$])"
-    r"|\bnew\s+Function\s*\(",
+    r"|\bexecSync\s*\([^;\n]{0,400}?(?:\$\{|\+\s*[\w$])",
     re.IGNORECASE,
 )
+NEW_FUNCTION_RE = re.compile(r"\bnew\s+Function\s*\(", re.IGNORECASE)
+JS_COMMENT_OR_STRING = re.compile(
+    r"""(?P<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|(?P<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60)"""
+)
+MOUNT_FLAG_NAMES = {"-v", "--volume", "--mount"}
+MOUNT_TOOL_HINTS = ("docker", "podman", "nerdctl", "server-filesystem", "filesystem", "file-server")
+
+
+def _blank_preserving_newlines(segment: str) -> str:
+    return "".join("\n" if ch == "\n" else " " for ch in segment)
+
+
+def _strip_js_comments(text: str) -> str:
+    return JS_COMMENT_OR_STRING.sub(
+        lambda m: _blank_preserving_newlines(m.group("comment")) if m.group("comment") else m.group(0),
+        text,
+    )
+
+
+def _strip_js_non_code(text: str) -> str:
+    return JS_COMMENT_OR_STRING.sub(lambda m: _blank_preserving_newlines(m.group(0)), text)
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?\Z")
 SECRET_KEY = re.compile(r"token|secret|password|api[_-]?key|authorization|credential", re.IGNORECASE)
 ENV_REFERENCE = re.compile(r"(?:Bearer\s+)?(?:\$\{(?:env:)?\w+\}|\$\w+|%\w+%|\$env:\w+)\Z", re.IGNORECASE)
@@ -226,7 +246,21 @@ def inspect_config(text):
             mount_sources = [mount.get("source", "") if isinstance(mount, dict) else mount for mount in mounts]
         else:
             mount_sources = []
-        if any(isinstance(value, str) and volume_root(value) for value in [*args, *mount_sources]):
+        cmd_base = command.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe").removesuffix(".cmd")
+        non_mount_cmd = cmd_base in {"printf", "echo", "date", "sed", "awk", "grep", "jq", "tr", "cut", "expr"}
+        arg_mount_candidates = []
+        for idx, arg in enumerate(args):
+            prev = args[idx - 1] if idx > 0 else ""
+            explicit_flag = (
+                prev in MOUNT_FLAG_NAMES
+                or arg.startswith(("--volume=", "--mount=", "source=", "src=", "type=bind"))
+                or "source=" in arg
+                or "src=" in arg
+                or bool(re.match(r"^(?:/|[a-zA-Z]:[/\\]):", arg))
+            )
+            if explicit_flag or (not non_mount_cmd):
+                arg_mount_candidates.append(arg)
+        if any(isinstance(value, str) and volume_root(value) for value in [*arg_mount_candidates, *mount_sources]):
             yield "mcp-root-mount", 1, "BLOCK"
         headers = server.get("headers", {})
         if not isinstance(headers, dict):
@@ -263,12 +297,16 @@ def inspect_config(text):
 
 def inspect_source(text, tree=None):
     if tree is None:
+        code_no_comments = _strip_js_comments(text)
+        code_only = _strip_js_non_code(text)
         newlines = [match.start() for match in re.finditer("\n", text)]
         for pattern in (DESCRIPTION, POSITIONAL_DESCRIPTION):
-            for match in pattern.finditer(text):
+            for match in pattern.finditer(code_no_comments):
                 line = bisect_right(newlines, match.start()) + 1
                 yield from descriptions(match["body"], line)
-        for match in SHELL_INPUT.finditer(text):
+        for match in SHELL_CALL_INPUT.finditer(code_no_comments):
+            yield "mcp-shell-input", bisect_right(newlines, match.start()) + 1, "BLOCK"
+        for match in NEW_FUNCTION_RE.finditer(code_only):
             yield "mcp-shell-input", bisect_right(newlines, match.start()) + 1, "BLOCK"
         return
     if not within_budget(tree):

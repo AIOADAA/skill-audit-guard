@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.5.0
+
+- **Precision Hardening — Fixed all 6 findings from the `gpt-6.2-sol` hostile static-analyzer false-positive audit (while retaining all true-positive controls):**
+  - `analyzers/shell_and_js.py` (`js-secret-egress`): Tracks variable assignments from `process.env` / credential reads; emits `BLOCK` only when a secret-derived variable or inline secret read reaches a network call window, downgrading unlinked file-level co-occurrence to `WARN`.
+  - `analyzers/shell_and_js.py` (`js-obfuscated-eval`): Requires a decoded identifier or inline decode expression to reach a dynamic execution call window (eliminates FP on unrelated `atob(...)` + `eval("1 + 1")`).
+  - `analyzers/mcp_scanner.py` (`mcp-root-mount`): Scopes `args` root checks to explicit mount flags (`-v`, `--volume=`, `--mount=`, `source=`, `src=`, bind-mount syntax) or container/filesystem MCP servers (`docker`, `podman`, `server-filesystem`), preventing FP on `{"command": "printf", "args": ["/"]}`.
+  - `analyzers/mcp_scanner.py` (`mcp-shell-input` & `mcp-tool-poisoning`): Adds line-preserving JS comment/string stripping so `// description: "<IMPORTANT>"` comments and `"Syntax: new Function("` string literals no longer trigger `BLOCK`, while real template-literal `execSync` and executable `new Function(` remain blocked.
+  - `analyzers/shell_and_js.py` (`persistence-cron-service`): Read-only `crontab -l` exclusion already landed; verified alongside all 5 new precision tests in `tests/test_v45_audit_b_precision.py`.
+
 ## v4.4.0
 
 - **Empirical False-Positive Calibration (validated on 1,340 real-world units / 4,308 files across 8 flagship public repos, 884k stars).**
