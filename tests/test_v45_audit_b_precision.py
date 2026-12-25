@@ -97,3 +97,16 @@ def test_v451_audit_a_hardening_fixes() -> None:
     # fetch() terminated before secret read must only WARN (not BLOCK)
     non_flow = "fetch('/health');\nconst token = process.env.API_TOKEN;\n"
     assert list(shell_and_js.inspect_js_ts(non_flow)) == [("js-secret-egress", 1, "WARN")]
+
+
+def test_v452_quoted_actions_and_registry_port() -> None:
+    quoted = '- uses: "actions/checkout@main"\n'
+    assert ("unpinned-docker-or-action", 1, "WARN") in list(
+        shell_and_js.inspect_container_and_ci("ci.yml", ".github/workflows/ci.yml", quoted)
+    )
+    reg_port = "FROM registry.example:5000/team/base\n"
+    assert ("unpinned-docker-or-action", 1, "WARN") in list(
+        shell_and_js.inspect_container_and_ci("Dockerfile", "Dockerfile", reg_port)
+    )
+    pinned = "FROM registry.example:5000/team/base@sha256:abcdef\n"
+    assert list(shell_and_js.inspect_container_and_ci("Dockerfile", "Dockerfile", pinned)) == []

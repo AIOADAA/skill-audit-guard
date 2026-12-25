@@ -24,7 +24,7 @@ from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, suppl
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "4.5.1"
+__version__ = "4.5.2"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 

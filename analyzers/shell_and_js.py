@@ -45,7 +45,7 @@ JS_DYNAMIC_RUN_RE = re.compile(
 )
 
 DOCKER_FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)", re.IGNORECASE)
-GH_USES_RE = re.compile(r"^\s*-?\s*uses\s*:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#]+)")
+GH_USES_RE = re.compile(r"""^\s*-?\s*uses\s*:\s*['"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#'"]+)['"]?""")
 
 
 def inspect_shell(text: str):
@@ -152,7 +152,8 @@ def inspect_container_and_ci(filename: str, rel_path: str, text: str):
                 continue
             if "@sha256:" in img:
                 continue
-            if img.lower().endswith(":latest") or ":" not in img:
+            last_seg = img.rsplit("/", 1)[-1]
+            if img.lower().endswith(":latest") or ":" not in last_seg:
                 yield "unpinned-docker-or-action", lineno, "WARN"
     elif lower.endswith((".yml", ".yaml")) and ".github/workflows/" in rel_path.replace("\\", "/"):
         for lineno, line in enumerate(text.splitlines(), 1):
