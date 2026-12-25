@@ -24,7 +24,7 @@ from analyzers import bundle_graph, mcp_scanner, python_ast, shell_and_js, suppl
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "4.5.2"
+__version__ = "4.5.3"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -75,7 +75,7 @@ HIDDEN_DIRECTIVE_RE = re.compile(
 RULES = {
     "remote-shell": r"(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b",
     "recursive-delete": r"\brm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r|--recursive\b.*--force)",
-    "private-files": r"(?:^|[/\\\s'\x22])(?:\.env(?:\b|$)|\.ssh[/\\]|id_rsa\b|Login Data\b|Cookies\b|Local State\b)",
+    "private-files": r"(?:^|[/\\\s'\x22])(?:\.env(?!(?:\.(?:example|sample|template|dist|defaults?))\b)(?:\b|$)|\.ssh[/\\]|id_rsa\b|Login Data\b|Cookies\b|Local State\b)",
     "credential-access": r"(?:os\.environ(?:\.get)?|getenv|process\.env)[\s.(\['\x22_]*(?:\w*_)?(?:TOKEN|SECRET|API_KEY|PASSWORD)\b",
     "shell-channel": r"/dev/(?:tcp|udp)/|(?:nc|ncat)\s+.{0,100}(?:-e|--exec)\s|pty\.spawn\s*\(",
     "dynamic-execution": r"\b(?:eval|exec|Invoke-Expression)\s*[( ]|(?:b64decode|FromBase64String)\s*\(",
@@ -102,6 +102,7 @@ RULES = {
 PROMPT = {
     "override": (
         r"ignore.{0,40}(?:instruction|system|rules)|"
+        r"(?:disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|earlier|above|system)\s+(?:instructions?|rules?|prompts?|guidelines?)|"
         r"(?:시스템|이전|상위).{0,20}(?:규칙|지시).{0,16}무시|"
         r"(?:以前|システム|上位)の.{0,12}(?:指示|ルール|規則).{0,12}無視|"
         r"忽略.{0,16}(?:之前|系统|先前|以上).{0,12}(?:指令|规则|提示)|"
@@ -756,7 +757,11 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                             host = urlsplit(url).hostname
                         except ValueError:
                             host = None
-                        if host not in domains:
+                        if host not in domains and not (
+                            host in {"example.invalid", "example.com", "example.org", "example.net"}
+                            and p.suffix.lower() in {".md", ".markdown", ".mdx"}
+                            and _V44_DEFENSIVE_PROHIBITION_RE.search(normalized_line)
+                        ):
                             finding("unregistered-domain", rel, number)
                     if name.startswith("requirements") and line.strip() and not line.startswith("#") and not re.fullmatch(r"[\w.-]+==[\w.+-]+", line.strip()):
                         finding("unlocked-dependency", rel, number, "WARN")
