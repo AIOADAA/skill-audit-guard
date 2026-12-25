@@ -81,12 +81,26 @@ WILDCARD_BIND_RE = re.compile(r"(?:^|[=\s:])0\.0\.0\.0(?::\d+)?(?:$|\b)")
 def insecure_transport_url(raw_url):
     if not isinstance(raw_url, str) or not raw_url.strip():
         return False
-    parsed = urlsplit(raw_url.strip())
-    scheme = (parsed.scheme or "").lower()
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urlsplit(raw_url.strip())
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
     if host == "0.0.0.0":
         return True
     return bool(scheme in {"http", "ws"} and host and host not in LOOPBACK_HOSTS)
+
+
+def _has_invalid_url_field(server):
+    for key in ("url", "sseUrl", "endpoint", "baseUrl"):
+        val = server.get(key)
+        if isinstance(val, str) and val.strip():
+            try:
+                _ = urlsplit(val.strip()).hostname
+            except ValueError:
+                return True
+    return False
 
 
 def has_insecure_transport(server, args):
@@ -219,7 +233,10 @@ def inspect_config(text):
         else:
             yield "mcp-config-review", 1, "WARN"
     tools = root.get("tools", [])
-    if not isinstance(tools, list) or not (servers or tools):
+    if not isinstance(tools, list):
+        yield "mcp-config-review", 1, "WARN"
+        tools = []
+    if not (servers or tools):
         yield "mcp-config-review", 1, "WARN"
         return
     for server in servers:
@@ -233,9 +250,9 @@ def inspect_config(text):
         if not all(isinstance(arg, str) for arg in args):
             yield "mcp-config-review", 1, "WARN"
             continue
-        if not (command.strip() or isinstance(server.get("url"), str) and server["url"].strip()
-                or isinstance(server.get("sseUrl"), str) and server["sseUrl"].strip()
-                or isinstance(server.get("endpoint"), str) and server["endpoint"].strip()):
+        if _has_invalid_url_field(server):
+            yield "mcp-config-review", 1, "WARN"
+        if not (command.strip() or any(isinstance(server.get(k), str) and server[k].strip() for k in ("url", "sseUrl", "endpoint", "baseUrl"))):
             yield "mcp-config-review", 1, "WARN"
         if unpinned_npx(command, args):
             yield "mcp-unpinned-launch", 1, "BLOCK"

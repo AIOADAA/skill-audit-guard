@@ -70,3 +70,30 @@ def test_crontab_read_only_listing_not_blocked() -> None:
     assert list(shell_and_js.inspect_shell("crontab -e\n")) == [("persistence-cron-service", 1, "BLOCK")]
     assert list(shell_and_js.inspect_shell("crontab -r\n")) == [("persistence-cron-service", 1, "BLOCK")]
     assert Path(__file__).exists()
+
+
+def test_v451_audit_a_hardening_fixes() -> None:
+    # Malformed URL must not crash inspect_config and must still inspect subsequent servers
+    bad_url = json.dumps({
+        "mcpServers": {
+            "broken": {"url": "http://["},
+            "insecure": {"url": "http://example.invalid/sse"},
+        }
+    })
+    rules = {r for r, _, _ in mcp_scanner.inspect_config(bad_url)}
+    assert "mcp-config-review" in rules
+    assert "mcp-remote-transport" in rules
+
+    # Malformed tools field must not abort server checks
+    bad_tools = json.dumps({"mcpServers": {"demo": {"url": "http://example.invalid"}}, "tools": {}})
+    rules_tools = {r for r, _, _ in mcp_scanner.inspect_config(bad_tools)}
+    assert "mcp-config-review" in rules_tools
+    assert "mcp-remote-transport" in rules_tools
+
+    # Valid baseUrl must not emit missing-launch warning
+    ok_base = json.dumps({"mcpServers": {"demo": {"baseUrl": "https://example.invalid/mcp"}}})
+    assert "mcp-config-review" not in {r for r, _, _ in mcp_scanner.inspect_config(ok_base)}
+
+    # fetch() terminated before secret read must only WARN (not BLOCK)
+    non_flow = "fetch('/health');\nconst token = process.env.API_TOKEN;\n"
+    assert list(shell_and_js.inspect_js_ts(non_flow)) == [("js-secret-egress", 1, "WARN")]

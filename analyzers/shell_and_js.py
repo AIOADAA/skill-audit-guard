@@ -105,7 +105,14 @@ def inspect_js_ts(text: str):
         stripped = line.strip()
         if not stripped or stripped.startswith("//"):
             continue
-        window = "\n".join(lines[idx : min(len(lines), idx + 6)])
+        # Build a tight call-expression window (stop at statement terminator ';')
+        call_lines = [line]
+        if ";" not in line:
+            for nxt in lines[idx + 1 : min(len(lines), idx + 6)]:
+                call_lines.append(nxt)
+                if ";" in nxt:
+                    break
+        window = "\n".join(call_lines)
         if JS_NET_EGRESS_RE.search(line):
             if egress_first is None:
                 egress_first = lineno
