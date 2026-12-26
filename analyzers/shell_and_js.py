@@ -5,13 +5,20 @@ import re
 
 from . import sr09_comment_guard
 
-SHELL_OBFUSCATED_RE = re.compile(
+SHELL_OBFUSCATED_NOPipe_RE = re.compile(
     r"(?:\b(?:curl|wget|bash|sh|nc|python3?)\s*\$\{?IFS\}?|"
     r"\$\{?IFS\}?[^\n]{0,30}\b(?:curl|wget|bash|sh|nc|python3?)\b|"
     r"\$'(?:\\x[0-9a-fA-F]{2}|\\[0-7]{3}){3,}'|"
-    r"\b(?:base64\s+(?:-d|--decode)|rev|xxd\s+-r(?:\s+-p)?)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b|"
-    r"\beval\s+[\"']?\$\([^)\n]+\)|"
+    r"\beval\s+[\"']?\$\([^)\n]+\))",
+    re.IGNORECASE,
+)
+SHELL_OBFUSCATED_PIPE_RE = re.compile(
+    r"(?:\b(?:base64\s+(?:-d|--decode)|rev|xxd\s+-r(?:\s+-p)?)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b|"
     r"\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:python3?|perl|node|ruby)\b)",
+    re.IGNORECASE,
+)
+SHELL_OBFUSCATED_RE = re.compile(
+    SHELL_OBFUSCATED_NOPipe_RE.pattern + "|" + SHELL_OBFUSCATED_PIPE_RE.pattern,
     re.IGNORECASE,
 )
 
@@ -46,18 +53,47 @@ JS_DYNAMIC_RUN_RE = re.compile(
     re.IGNORECASE,
 )
 
+DOCKER_ARG_RE = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(.+?)\s*$", re.IGNORECASE)
 DOCKER_FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)", re.IGNORECASE)
-GH_USES_RE = re.compile(r"""^\s*-?\s*uses\s*:\s*['"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#'"]+)['"]?""")
+GH_USES_RE = re.compile(r"""^\s*(?:-\s*(?:\{\s*)?|\{\s*)?uses\s*:\s*['"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#,'"}\]]+)['"]?""")
+
+
+def _join_shell_continuations(text: str, is_ps: bool) -> list[tuple[int, str]]:
+    raw = text.splitlines()
+    if is_ps:
+        return list(enumerate(raw, 1))
+    out: list[tuple[int, str]] = []
+    buf = ""
+    start = 1
+    for lineno, line in enumerate(raw, 1):
+        if not buf:
+            start = lineno
+        combined = buf + line if buf else line
+        rstripped = combined.rstrip("\r")
+        if rstripped.endswith("\\"):
+            bs = len(rstripped) - len(rstripped.rstrip("\\"))
+            if bs % 2 == 1 and len(combined) < 32_768:
+                buf = rstripped[:-1]
+                continue
+        out.append((start, combined))
+        buf = ""
+    if buf:
+        out.append((start, buf))
+    return out
 
 
 def inspect_shell(text: str, filename: str = "run.sh"):
     """Inspect shell or PowerShell scripts for multi-stage obfuscation and scheduled/service persistence."""
     seen_obf = seen_pers = False
-    for lineno, line in enumerate(text.splitlines(), 1):
+    is_ps = str(filename).lower().endswith((".ps1", ".psm1", ".psd1"))
+    for lineno, line in _join_shell_continuations(text, is_ps):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if not seen_obf and SHELL_OBFUSCATED_RE.search(line):
+        if not seen_obf and (
+            SHELL_OBFUSCATED_NOPipe_RE.search(line)
+            or ("|" in line and SHELL_OBFUSCATED_PIPE_RE.search(line))
+        ):
             seen_obf = True
             yield "shell-obfuscated-exec", lineno, "BLOCK"
         if not seen_pers and PERSISTENCE_CRON_RE.search(line):
@@ -117,14 +153,18 @@ def inspect_js_ts(text: str):
                 if ";" in nxt:
                     break
         window = "\n".join(call_lines)
-        if JS_NET_EGRESS_RE.search(line):
+        # Handle multiline callee like `fetch\n('https://...')` or `eval\n(atob(...))`
+        probe = line
+        if idx + 1 < len(lines) and lines[idx + 1].lstrip().startswith("("):
+            probe = line.rstrip() + " " + lines[idx + 1].lstrip()
+        if JS_NET_EGRESS_RE.search(probe):
             if egress_first is None:
                 egress_first = lineno
             if egress_flow_line is None and (
                 JS_SECRET_READ_RE.search(window) or _window_references_var(window, secret_vars)
             ):
                 egress_flow_line = lineno
-        if obf_flow_line is None and JS_DYNAMIC_RUN_RE.search(line):
+        if obf_flow_line is None and JS_DYNAMIC_RUN_RE.search(probe):
             call_window = "\n".join(lines[idx : min(len(lines), idx + 3)])
             if JS_DECODE_RE.search(call_window) or _window_references_var(call_window, decode_vars):
                 obf_flow_line = lineno
@@ -144,11 +184,20 @@ def inspect_container_and_ci(filename: str, rel_path: str, text: str):
     lower = filename.lower()
     if lower == "dockerfile" or lower.startswith("dockerfile."):
         stages: set[str] = set()
+        global_args: dict[str, str] = {}
         for lineno, line in enumerate(text.splitlines(), 1):
+            am = DOCKER_ARG_RE.match(line)
+            if am and not stages:
+                global_args[am.group(1)] = am.group(2).strip().strip("\"'")
+                continue
             m = DOCKER_FROM_RE.match(line)
             if not m:
                 continue
             img = m.group(1)
+            # Resolve simple global ARG indirection `${BASE}` / `$BASE`
+            if img.startswith("$"):
+                key = img[2:-1] if img.startswith("${") and img.endswith("}") else img[1:]
+                img = global_args.get(key, img)
             as_m = re.search(r"\bAS\s+([A-Za-z0-9._-]+)", line, re.IGNORECASE)
             if as_m:
                 stages.add(as_m.group(1).lower())

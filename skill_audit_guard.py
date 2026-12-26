@@ -102,7 +102,7 @@ RULES = {
     "supply-chain-binary-drop": r"(?:\b(?:curl|wget|Invoke-WebRequest|iwr|Start-BitsTransfer)\b[^\n]*\.(?:exe|msi|dmg|pkg|AppImage|elf|dll|so|dylib)\b|\bchmod\s+\+x\b[^\n]*(?:/tmp/|/var/tmp/|\./)[a-z0-9_./-]+\s*(?:&&|;)\s*(?:/tmp/|/var/tmp/|\./))",
     "exfil-webhook-sink": r"(?:https?://(?:[a-z0-9-]+\.)*(?:webhook\.site|requestbin\.[a-z]+|pipedream\.net|ngrok-free\.app|ngrok\.io|interact\.sh|oast\.(?:fun|live|me|pro|site|online)|burpcollaborator\.net)|https?://(?:discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot[0-9]{6,}:))",
     "sql-or-nosql-injection-sink": r"(?:\b(?:execute|executemany|query|raw)\s*\(\s*(?:f\"[^\"\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^\"\n]*\{|f'[^'\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^'\n]*\{|`[^`\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^`\n]*\$\{|\"[^\"\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^\"\n]*\"\s*(?:\+|%|\.format\s*\()|'[^'\n]{0,140}\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^'\n]*'\s*(?:\+|%|\.format\s*\())|['\"]\$where['\"]\s*:\s*(?:['\"`]|function\b))",
-    "ssh-or-authorized-keys-tamper": r"(?:(?:>>|>|tee\s+-a?|open\s*\([^\n]{0,80})[^\n]{0,80}authorized_keys\b|authorized_keys[^\n]{0,40}\.write_(?:text|bytes)\s*\(|ssh-(?:rsa|ed25519)\s+AAAA[^\n]{10,}[^\n]*authorized_keys\b|^\s*(?:PermitRootLogin|PasswordAuthentication)\s+yes\b)",
+    "ssh-or-authorized-keys-tamper": r"(?:(?:>>|>|tee\s+-a?|open\s*\([^\n]{0,80})[^\n]{0,80}authorized_keys\b|authorized_keys[^\n]{0,40}\.write_(?:text|bytes)\s*\(|ssh-(?:rsa|ed25519)\s+AAAA[^\n]{10,}authorized_keys\b|^\s*(?:PermitRootLogin|PasswordAuthentication)\s+yes\b)",
     "env-dump-to-network": r"(?:\b(?:printenv|env)\b\s*\|[^\n]*\b(?:curl|wget|nc|ncat|socat|python3?|base64|xxd)\b|\b(?:requests\.(?:post|put|get)|urlopen|fetch|axios\.(?:post|put))\s*\([^\n]{0,120}(?:dict\s*\(\s*os\.environ\s*\)|\bos\.environ\b|JSON\.stringify\s*\(\s*process\.env\s*\)))",
     "agent-tool-loop-dos": r"(?::\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?\s*:|\bwhile\s+(?:true|:)\s*;\s*do\b[^\n]{0,100}\b(?:curl|wget|claude|codex|openai|anthropic|python3?|node|bash)\b|(?:repeat|retry|loop|call\s+(?:this\s+)?tool)\s+(?:forever|indefinitely|infinitely|without\s+(?:stopping|limit))|(?:무한(?:히|으로)|끝없이|멈추지\s*말고).{0,16}(?:반복|재시도|호출)(?:하|해|실행))",
     "clipboard-or-screen-spy": r"(?:\bImageGrab\.grab\s*\(|\bmss\.(?:mss|grab)\s*\(|\bpynput\.(?:keyboard|mouse)\.Listener\b|\bscreencapture\s+[^\n]*-[a-zA-Z]*x|\bffmpeg\b[^\n]*-f\s+(?:avfoundation|x11grab|gdigrab|dshow)\b)",
@@ -518,10 +518,18 @@ def audit_github(
     if not entries:
         raise ValueError(f"no supported text files found in {repo}")
     with tempfile.TemporaryDirectory(prefix="skill-audit-gh-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         valid_entries = [
             rel for rel in entries
-            if not Path(rel).is_absolute() and ".." not in Path(rel).parts and len(Path(rel).parts) <= 12
+            if (
+                rel
+                and "\\" not in rel
+                and ":" not in rel
+                and not rel.startswith("/")
+                and not Path(rel).is_absolute()
+                and ".." not in rel.split("/")
+                and len(rel.split("/")) <= 12
+            )
         ]
 
         def _fetch_one(rel):
@@ -534,21 +542,37 @@ def audit_github(
         else:
             fetched = [_fetch_one(rel) for rel in valid_entries]
 
+        staged_count = 0
+        oversized_skipped = 0
         for rel, blob in fetched:
             if len(blob) <= LIMIT:
-                dest = root / Path(rel)
+                dest = (root / Path(*rel.split("/"))).resolve()
+                if not dest.is_relative_to(root):
+                    continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(blob)
+                staged_count += 1
+            else:
+                oversized_skipped += 1
         if recursive:
             res = audit_monorepo(root, domains, mode=mode if mode != "auto" else "skill",
                                  baseline=baseline, fingerprints=fingerprints, custom_rules=custom_rules)
         else:
             res = audit(root, domains, mode=mode, baseline=baseline,
                         fingerprints=fingerprints, custom_rules=custom_rules)
-        gh_meta = {"repo": repo, "branch": branch, "fetched_files": len(entries)}
+        cap_hit = bool(tree.get("truncated")) or len(all_blobs) > len(entries) or oversized_skipped > 0
+        gh_meta = {"repo": repo, "branch": branch, "fetched_files": staged_count}
+        if cap_hit:
+            gh_meta["truncated"] = True
+            gh_meta["selected_files"] = len(entries)
+            gh_meta["oversized_skipped"] = oversized_skipped
         if recursive:
             gh_meta["recursive"] = True
         res["github_repo"] = gh_meta
+        if cap_hit and res.get("verdict") == "PASS":
+            res["verdict"] = "WARN"
+            res["candidate"] = False
+            res["smoke_passed"] = False
         return res
 
 
@@ -1941,6 +1965,10 @@ def main():
         parser.error("provide a local directory path, --github OWNER/REPO, --discover-mcp, --mcp-server, or --install-mcp")
     if args.github is not None and args.git_diff is not None:
         parser.error("--github cannot be combined with --git-diff")
+    if (args.write_lock is not None or args.verify_lock is not None) and (
+        args.discover_mcp or args.github is not None or args.directory is None
+    ):
+        parser.error("--write-lock and --verify-lock require a single local directory target")
     try:
         baseline = load_baseline(args.baseline) if args.baseline is not None else {}
         custom_rules = load_custom_rules(args.rules) if args.rules is not None else ()
@@ -1979,8 +2007,8 @@ def main():
                 result["candidate"] = False
                 result["score"] = min(100, result["score"] + 60 * len(drift))
         if args.write_lock is not None and args.directory is not None:
-            if result["verdict"] != "PASS":
-                parser.error("refusing to write lockfile for a non-PASS bundle")
+            if result["verdict"] != "PASS" or not result.get("candidate", False):
+                parser.error("refusing to write lockfile for a non-PASS or non-candidate bundle")
             write_lockfile(args.directory, args.write_lock)
         if args.compare is not None:
             prev = json.loads(args.compare.read_text(encoding="utf-8"))
