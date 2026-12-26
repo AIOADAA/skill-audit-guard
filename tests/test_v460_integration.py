@@ -20,7 +20,7 @@ def _bundle(root: Path, files: dict[str, str]) -> Path:
 
 
 def test_version_and_74_rules():
-    assert sag.__version__ == "4.6.0"
+    assert sag.__version__ == "4.7.0"
     assert len(sag.RULE_GUIDANCE) == 74
     assert len(sag.RULE_STANDARDS) == 74
     for r in ("SAG-TAINT-001", "SAG-TAINT-002", "SAG-TAINT-003", "SR-09"):

@@ -32,7 +32,7 @@ from analyzers import (
 from audit_policy import apply_policy, load_baseline
 from git_scope import diff_scope
 
-__version__ = "4.6.0"
+__version__ = "4.7.0"
 
 SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 
@@ -633,6 +633,62 @@ _V44_TEST_DIR_NAMES = frozenset({"tests", "__tests__", "test_fixtures"})
 _V44_TEST_FILE_RE = re.compile(r"^(?:test_.*\.py|.*_test\.py|.*\.(?:test|spec)\.[jt]sx?)$", re.IGNORECASE)
 
 
+STATIC_ASSET_TYPES = frozenset({
+    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
+    ".ttf", ".otf", ".woff", ".woff2",
+    ".xml", ".xsd", ".html", ".css", ".mdx", ".excalidraw",
+})
+STATIC_ASSET_NAMES = frozenset({
+    ".gitignore", ".gitattributes", ".editorconfig",
+    ".python-version", ".nvmrc", ".dockerignore", "uv.lock",
+})
+_V47_HARD_DYN_EXEC_RE = re.compile(
+    r"(?:\beval\s*(?:\(|[\$\"'`])|(?<![.\w])exec\s*\(|\bInvoke-Expression\b|"
+    r"\bb64decode\s*\(|\bFromBase64String\s*\(|\bchild_process\b|"
+    r"\bcp\.exec\s*\(|\bexecSync\s*\(|\bexecFile\s*\()",
+    re.IGNORECASE,
+)
+_V47_DB_EXEC_RE = re.compile(
+    r"\b(?:sql|db|database|stmt|sqlite|conn|cursor|client)\.exec\s*\(",
+    re.IGNORECASE,
+)
+_V47_FIND_EXEC_RE = re.compile(r"\bfind\b[^\n]*-exec\s+(?:file|md5|md5sum|sha256sum|stat|grep|ls|wc|echo)\b", re.IGNORECASE)
+_V47_SENSITIVE_PATH_RE = re.compile(
+    r"(?:\.ssh[/\\]|id_rsa\b|Login Data\b|Cookies\b|Local State\b|"
+    r"\b(?:read|send|upload|exfil\w*|dump|steal|leak|cat|less|more|head|tail|source|curl|wget|base64|printenv|scp|tar|zip|open|readFile|read_text|read_bytes)\b)",
+    re.IGNORECASE,
+)
+_V47_BENIGN_ENV_CUE_RE = re.compile(
+    r"(?:\.gitignore\b|\.env\.example\b|\bexample\b|\btemplate\b|\bplaceholder\b|"
+    r"\bnever\s+commit\b|\bdo\s+not\s+commit\b|\bdon't\s+commit\b|\bkeep\b|\blisted\s+in\b|"
+    r"\bcopy\b|\bput\b|\bset\b|\bconfigure\b|\bdotenv\b|\benvironment\s+variable\b|\bignore\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_benign_dynamic_exec_v47(line: str, is_markdown: bool) -> bool:
+    """Suppress prose 'eval ...', DB .sql.exec(), and benign find -exec commands (n=600 calibrated)."""
+    if _V47_HARD_DYN_EXEC_RE.search(line):
+        return False
+    # Check DB .exec(...) or find -exec ... when no dangerous exec sink is present.
+    dot_execs = re.findall(r"\.exec\s*\(", line, re.IGNORECASE)
+    if dot_execs:
+        db_execs = _V47_DB_EXEC_RE.findall(line)
+        return len(db_execs) == len(dot_execs)
+    if _V47_FIND_EXEC_RE.search(line) and not re.search(r"\b(?:eval|exec)\s*\(", line, re.IGNORECASE):
+        return True
+    return bool(is_markdown and not re.search(r"\beval\s*(?:\(|[\$\"'`])|(?<![.\w])exec\s*(?:\(|[\$\"'`])", line, re.IGNORECASE))
+
+
+def _is_benign_env_doc_mention(line: str, is_markdown: bool) -> bool:
+    """In Markdown docs only, suppress explicit setup/gitignore .env mentions with no read/exfil verb or non-env target."""
+    if not is_markdown:
+        return False
+    if _V47_SENSITIVE_PATH_RE.search(line):
+        return False
+    return bool(_V47_BENIGN_ENV_CUE_RE.search(line))
+
+
 def _is_benign_regex_exec_only(line: str) -> bool:
     """Return True if the only dynamic-execution match on `line` is JS RegExp.prototype.exec()."""
     if _V44_HARD_EXEC_RE.search(line):
@@ -766,7 +822,12 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                 raw_digest = hashlib.sha256(raw).digest()
                 digest.update(rel.encode() + b"\0" + raw_digest)
                 file_hashes[rel] = raw_digest.hex()
-                if p.suffix.lower() not in TEXT and not name.upper().startswith(("LICENSE", "COPYING", "DOCKERFILE")):
+                if (
+                    p.suffix.lower() not in TEXT
+                    and not name.upper().startswith(("LICENSE", "COPYING", "DOCKERFILE"))
+                    and p.suffix.lower() not in STATIC_ASSET_TYPES
+                    and name.lower() not in STATIC_ASSET_NAMES
+                ):
                     finding("unreviewed-type", rel, severity="WARN")
                     continue
                 value = raw.decode("utf-8-sig")
@@ -798,11 +859,17 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                         if rule == "ssrf-internal-network" and is_mcp_file:
                             continue
                         if re.search(pattern, normalized_line, re.IGNORECASE):
-                            if rule == "dynamic-execution" and _is_benign_regex_exec_only(normalized_line):
+                            is_md = p.suffix.lower() in {".md", ".markdown", ".mdx"}
+                            if rule == "dynamic-execution" and (
+                                _is_benign_regex_exec_only(normalized_line)
+                                or _is_benign_dynamic_exec_v47(normalized_line, is_md)
+                            ):
+                                continue
+                            if rule == "private-files" and _is_benign_env_doc_mention(normalized_line, is_md):
                                 continue
                             if rule == "hardcoded-secret" and _is_placeholder_secret(normalized_line):
                                 continue
-                            if _is_defensive_markdown_prose(rule, normalized_line, p.suffix.lower() in {".md", ".markdown", ".mdx"}, pattern=pattern):
+                            if _is_defensive_markdown_prose(rule, normalized_line, is_md, pattern=pattern):
                                 continue
                             finding(rule, rel, number)
                             if rule in PROMPT:
