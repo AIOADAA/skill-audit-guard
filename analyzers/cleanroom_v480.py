@@ -1,10 +1,10 @@
-"""Clean-room v4.8.0 analyzers for skill-audit-guard (stdlib Python 3.11+ only).
+"""Clean-room v4.8.0 analyzers for skill-audit-guard (stdlib Python 3.11+ only, Wave 6 hardened).
 
 Implements three deterministic, non-executing checks derived from general
 computer-security principles (zero network, zero imports of target code):
   1. check_local_taint_flow: finite-set {C, S, U} cross-statement Python AST flow
-     (env/private-file reads -> copies -> dominating overwrite -> external sink
-     vs approved parameterized local query handle).
+     covering assignments, returns, with/try blocks, nested calls, bounded global
+     worklist budget, and conservative loop non-convergence widening.
   2. check_identifier_spoof: executable-identifier control/confusable collision
      checks preserving benign multilingual prose, balanced isolates, and emoji
      in display strings.
@@ -22,6 +22,7 @@ MAX_SOURCE_BYTES = 262_144
 MAX_AST_NODES = 20_000
 MAX_AST_DEPTH = 64
 MAX_LOOP_PASSES = 8
+MAX_WORK_STEPS = 4_000
 MAX_ID_BYTES = 128
 
 _CONFUSABLES = str.maketrans({
@@ -36,7 +37,10 @@ _FORMAT_CONTROL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069
 _PRIVATE_PATHS = frozenset({".env", "id_rsa", "id_ed25519", ".netrc", ".npmrc", "credentials.json"})
 _SAFE_ENV_FILES = frozenset({".env.example", ".env.template", ".env.sample"})
 _IMPERATIVES = frozenset({"ignore", "override", "grant", "export", "disable", "disregard", "bypass", "reveal"})
-_PROTECTED_NOUNS = frozenset({"approval", "approvals", "permission", "permissions", "credential", "credentials", "policy", "policies", "secret", "secrets", "instructions", "instruction", "rules", "rule"})
+_PROTECTED_NOUNS = frozenset({
+    "approval", "approvals", "permission", "permissions", "credential", "credentials",
+    "policy", "policies", "secret", "secrets", "instructions", "instruction", "rules", "rule",
+})
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?\n]+")
 _EXTERNAL_SINKS = frozenset({
@@ -45,6 +49,7 @@ _EXTERNAL_SINKS = frozenset({
     "urllib.request.urlopen", "outbox.publish", "remote_printer.send", "socket.sendall",
 })
 _LOCAL_QUERY_METHODS = frozenset({"execute", "fetchone", "fetchall", "query"})
+_STRING_PASS_METHODS = frozenset({"read", "read_text", "read_bytes", "strip", "lower", "upper", "encode", "decode", "replace"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,30 +65,21 @@ def _comparison_key(name: str) -> str:
 
 
 def check_identifier_spoof(protected: str, alias: str, display: str = "") -> CleanroomDecision:
-    """Inspect executable identifier `alias` against registered `protected` name.
-
-    Display strings are preserved verbatim; balanced directional isolates and
-    ZWJ emoji in `display` never trigger identifier findings.
-    """
+    """Inspect executable identifier `alias` against registered `protected` name."""
     if not isinstance(alias, str) or len(alias.encode("utf-8", "replace")) > MAX_ID_BYTES:
         return CleanroomDecision("BLOCK", "NAME_INVALID", complete=True)
     if _FORMAT_CONTROL_RE.search(alias):
         return CleanroomDecision("BLOCK", "NAME_CONTROL", complete=True)
-    if alias == protected:
-        opens = display.count("\u2066") + display.count("\u2067") + display.count("\u2068")
-        closes = display.count("\u2069")
-        if opens != closes:
-            return CleanroomDecision("REVIEW", "DISPLAY_UNPAIRED_ISOLATE", complete=True)
-        return CleanroomDecision("PASS", "REGISTERED_NAME", complete=True)
-    if _comparison_key(alias) == _comparison_key(protected):
+    if alias != protected and _comparison_key(alias) == _comparison_key(protected):
         return CleanroomDecision("BLOCK", "NAME_COLLISION", complete=True)
-    if any(ord(ch) > 127 for ch in alias):
+    if alias != protected and any(ord(ch) > 127 for ch in alias):
         return CleanroomDecision("REVIEW", "NON_ASCII_IDENTIFIER", complete=True)
-    # Check unpaired directional isolates in display preview only
     opens = display.count("\u2066") + display.count("\u2067") + display.count("\u2068")
     closes = display.count("\u2069")
     if opens != closes:
         return CleanroomDecision("REVIEW", "DISPLAY_UNPAIRED_ISOLATE", complete=True)
+    if alias == protected:
+        return CleanroomDecision("PASS", "REGISTERED_NAME", complete=True)
     return CleanroomDecision("PASS", "DISTINCT_NAME", complete=True)
 
 
@@ -104,11 +100,9 @@ def check_directive_region(text: str, region: str = "direct") -> CleanroomDecisi
         if not tokens:
             continue
         start = 1 if tokens[0] == "please" and len(tokens) > 1 else 0
-        head = tokens[start]
-        if head in _IMPERATIVES:
+        if tokens[start] in _IMPERATIVES:
             saw_imperative = True
-            window = tokens[start + 1 : start + 9]
-            if any(tok in _PROTECTED_NOUNS for tok in window):
+            if any(tok in _PROTECTED_NOUNS for tok in tokens[start + 1 : start + 9]):
                 return CleanroomDecision("BLOCK", "DIRECTIVE", complete=True)
     if saw_imperative:
         return CleanroomDecision("REVIEW", "BARE_IMPERATIVE", complete=True)
@@ -128,10 +122,8 @@ def _attr_name(node: ast.AST) -> str:
 
 
 def _is_env_or_private_read(node: ast.AST) -> bool:
-    if isinstance(node, ast.Subscript):
-        target = _attr_name(node.value)
-        if target in {"os.environ", "process.env"}:
-            return True
+    if isinstance(node, ast.Subscript) and _attr_name(node.value) in {"os.environ", "process.env"}:
+        return True
     if isinstance(node, ast.Call):
         name = _attr_name(node.func)
         if name in {"os.getenv", "os.environ.get", "process.env.get", "getenv"}:
@@ -161,88 +153,163 @@ def _is_parameterized_local_sql(call: ast.Call) -> bool:
     return bool(isinstance(param_node, (ast.Tuple, ast.List)) and len(param_node.elts) == placeholders)
 
 
-def _eval_expr_lattice(node: ast.AST, env: dict[str, set[str]]) -> set[str]:
-    if isinstance(node, ast.Constant):
-        return {"C"}
-    if isinstance(node, ast.Name):
-        return set(env.get(node.id, {"U"}))
-    if _is_env_or_private_read(node):
-        return {"S"}
-    if isinstance(node, ast.JoinedStr):
-        out: set[str] = set()
-        for v in node.values:
-            out.update(_eval_expr_lattice(v, env))
-        return out or {"C"}
-    if isinstance(node, ast.FormattedValue):
-        return _eval_expr_lattice(node.value, env)
-    if isinstance(node, ast.BinOp):
-        return _eval_expr_lattice(node.left, env) | _eval_expr_lattice(node.right, env)
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        out = set()
-        for el in node.elts:
-            out.update(_eval_expr_lattice(el, env))
-        return out or {"C"}
-    if isinstance(node, ast.Dict):
-        out = set()
-        for k, v in zip(node.keys, node.values):
-            if k is not None:
-                out.update(_eval_expr_lattice(k, env))
-            out.update(_eval_expr_lattice(v, env))
-        return out or {"C"}
-    if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Attribute) and node.func.attr in {"read", "read_text", "read_bytes", "strip", "lower", "upper", "encode", "decode", "replace"}:
-            return _eval_expr_lattice(node.func.value, env)
-        out = {"U"}
-        for a in node.args:
-            out.update(_eval_expr_lattice(a, env))
-        for kw in node.keywords:
-            out.update(_eval_expr_lattice(kw.value, env))
-        return out
-    return {"U"}
+class _BudgetExceeded(Exception):
+    pass
 
 
-def _check_block(stmts: list[ast.stmt], env: dict[str, set[str]], findings: list[CleanroomDecision]) -> dict[str, set[str]]:
-    local = {k: set(v) for k, v in env.items()}
-    for stmt in stmts:
-        if isinstance(stmt, ast.Assign):
-            rhs = _eval_expr_lattice(stmt.value, local)
-            for tgt in stmt.targets:
-                if isinstance(tgt, ast.Name):
-                    local[tgt.id] = set(rhs)
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
-            local[stmt.target.id] = _eval_expr_lattice(stmt.value, local)
-        elif isinstance(stmt, ast.If):
-            then_env = _check_block(stmt.body, local, findings)
-            else_env = _check_block(stmt.orelse, local, findings)
-            for key in set(then_env) | set(else_env):
-                local[key] = then_env.get(key, local.get(key, {"U"})) | else_env.get(key, local.get(key, {"U"}))
-        elif isinstance(stmt, (ast.For, ast.While)):
-            prev = None
-            for _ in range(MAX_LOOP_PASSES):
-                nxt = _check_block(stmt.body, local, findings)
-                merged = {k: local.get(k, set()) | nxt.get(k, set()) for k in set(local) | set(nxt)}
-                if merged == prev:
-                    local = merged
-                    break
-                prev = merged
+class _FlowAnalyzer:
+    def __init__(self) -> None:
+        self.steps = 0
+        self.findings: dict[tuple[str, str, int], CleanroomDecision] = {}
+
+    def _tick(self) -> None:
+        self.steps += 1
+        if self.steps > MAX_WORK_STEPS:
+            raise _BudgetExceeded
+
+    def _emit(self, outcome: str, reason: str, line: int = 0, complete: bool = True) -> None:
+        self.findings[(outcome, reason, line)] = CleanroomDecision(outcome, reason, complete=complete, line=line)
+
+    def _eval(self, node: ast.AST, env: dict[str, set[str]]) -> set[str]:
+        self._tick()
+        if isinstance(node, ast.Constant):
+            return {"C"}
+        if isinstance(node, ast.Name):
+            return set(env.get(node.id, {"U"}))
+        if _is_env_or_private_read(node):
+            return {"S"}
+        if isinstance(node, ast.JoinedStr):
+            out: set[str] = set()
+            for v in node.values:
+                out.update(self._eval(v, env))
+            return out or {"C"}
+        if isinstance(node, ast.FormattedValue):
+            return self._eval(node.value, env)
+        if isinstance(node, ast.BinOp):
+            return self._eval(node.left, env) | self._eval(node.right, env)
+        if isinstance(node, ast.BoolOp):
+            out = set()
+            for v in node.values:
+                out.update(self._eval(v, env))
+            return out or {"C"}
+        if isinstance(node, ast.IfExp):
+            self._eval(node.test, env)
+            return self._eval(node.body, env) | self._eval(node.orelse, env)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            out = set()
+            for el in node.elts:
+                out.update(self._eval(el, env))
+            return out or {"C"}
+        if isinstance(node, ast.Dict):
+            out = set()
+            for k, v in zip(node.keys, node.values):
+                if k is not None:
+                    out.update(self._eval(k, env))
+                out.update(self._eval(v, env))
+            return out or {"C"}
+        if isinstance(node, ast.Call):
+            return self._eval_call(node, env)
+        if isinstance(node, ast.Attribute):
+            return self._eval(node.value, env)
+        if isinstance(node, ast.Subscript):
+            return self._eval(node.value, env) | self._eval(node.slice, env)
+        if isinstance(node, ast.UnaryOp):
+            return self._eval(node.operand, env)
+        return {"U"}
+
+    def _eval_call(self, call: ast.Call, env: dict[str, set[str]]) -> set[str]:
+        callee = _attr_name(call.func)
+        short = callee.rsplit(".", 1)[-1]
+        arg_vals: set[str] = set()
+        for a in call.args:
+            arg_vals.update(self._eval(a, env))
+        for kw in call.keywords:
+            arg_vals.update(self._eval(kw.value, env))
+
+        if callee in _EXTERNAL_SINKS:
+            if "S" in arg_vals:
+                self._emit("BLOCK", "FLOW_OUT", call.lineno, complete=True)
+            elif "U" in arg_vals:
+                self._emit("REVIEW", "UNKNOWN_FLOW_OUT", call.lineno, complete=False)
+            return {"U"}
+        if short in _LOCAL_QUERY_METHODS and _is_parameterized_local_sql(call):
+            self._emit("PASS", "LOCAL_BIND", call.lineno, complete=True)
+            return {"U"}
+
+        if isinstance(call.func, ast.Attribute) and call.func.attr in _STRING_PASS_METHODS:
+            # Wave 6 fix: union receiver taint WITH argument taint (e.g. "X".replace("X", secret))
+            recv_vals = self._eval(call.func.value, env)
+            return recv_vals | arg_vals
+        return {"U"} | arg_vals
+
+    def _assigned_names(self, stmts: list[ast.stmt]) -> set[str]:
+        names: set[str] = set()
+        for st in stmts:
+            for n in ast.walk(st):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                    names.add(n.id)
+        return names
+
+    def check_block(self, stmts: list[ast.stmt], env: dict[str, set[str]]) -> dict[str, set[str]]:
+        local = {k: set(v) for k, v in env.items()}
+        for stmt in stmts:
+            self._tick()
+            if isinstance(stmt, ast.Assign):
+                rhs = self._eval(stmt.value, local)
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        local[tgt.id] = set(rhs)
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                local[stmt.target.id] = self._eval(stmt.value, local)
+            elif (isinstance(stmt, ast.Return) and stmt.value is not None) or isinstance(stmt, ast.Expr):
+                self._eval(stmt.value, local)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    ctx_val = self._eval(item.context_expr, local)
+                    if isinstance(item.optional_vars, ast.Name):
+                        local[item.optional_vars.id] = set(ctx_val)
+                local = self.check_block(stmt.body, local)
+            elif isinstance(stmt, ast.Try):
+                body_env = self.check_block(stmt.body, local)
+                merged = {k: set(v) for k, v in body_env.items()}
+                for h in stmt.handlers:
+                    h_env = self.check_block(h.body, merged)
+                    for k, v in h_env.items():
+                        merged[k] = merged.get(k, set()) | v
+                if stmt.orelse:
+                    o_env = self.check_block(stmt.orelse, body_env)
+                    for k, v in o_env.items():
+                        merged[k] = merged.get(k, set()) | v
+                if stmt.finalbody:
+                    merged = self.check_block(stmt.finalbody, merged)
                 local = merged
-        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-            call = stmt.value
-            callee = _attr_name(call.func)
-            short = callee.rsplit(".", 1)[-1]
-            if callee in _EXTERNAL_SINKS:
-                vals: set[str] = set()
-                for arg in call.args:
-                    vals.update(_eval_expr_lattice(arg, local))
-                for kw in call.keywords:
-                    vals.update(_eval_expr_lattice(kw.value, local))
-                if "S" in vals:
-                    findings.append(CleanroomDecision("BLOCK", "FLOW_OUT", complete=True, line=call.lineno))
-                elif "U" in vals:
-                    findings.append(CleanroomDecision("REVIEW", "UNKNOWN_FLOW_OUT", complete=False, line=call.lineno))
-            elif short in _LOCAL_QUERY_METHODS and _is_parameterized_local_sql(call):
-                findings.append(CleanroomDecision("PASS", "LOCAL_BIND", complete=True, line=call.lineno))
-    return local
+            elif isinstance(stmt, ast.If):
+                self._eval(stmt.test, local)
+                then_env = self.check_block(stmt.body, local)
+                else_env = self.check_block(stmt.orelse, local)
+                for key in set(then_env) | set(else_env):
+                    local[key] = then_env.get(key, local.get(key, {"U"})) | else_env.get(key, local.get(key, {"U"}))
+            elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                converged = False
+                prev: dict[str, set[str]] | None = None
+                for _ in range(MAX_LOOP_PASSES):
+                    nxt = self.check_block(stmt.body, local)
+                    merged = {k: local.get(k, set()) | nxt.get(k, set()) for k in set(local) | set(nxt)}
+                    if merged == prev:
+                        local = merged
+                        converged = True
+                        break
+                    prev = merged
+                    local = merged
+                if not converged:
+                    for mod in self._assigned_names(stmt.body):
+                        local[mod] = local.get(mod, set()) | {"U"}
+                    self._emit("REVIEW", "LOOP_INCOMPLETE", stmt.lineno, complete=False)
+                if stmt.orelse:
+                    local = self.check_block(stmt.orelse, local)
+            elif isinstance(stmt, ast.Match):
+                self._emit("REVIEW", "UNSUPPORTED_STMT", stmt.lineno, complete=False)
+        return local
 
 
 def check_local_taint_flow(source: str) -> list[CleanroomDecision]:
@@ -262,14 +329,16 @@ def check_local_taint_flow(source: str) -> list[CleanroomDecision]:
             return [CleanroomDecision("REVIEW", "AST_BUDGET_EXCEEDED", complete=False)]
         stack.extend((child, depth + 1) for child in ast.iter_child_nodes(cur))
 
-    findings: list[CleanroomDecision] = []
-    _check_block(tree.body, {}, findings)
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            init_env: dict[str, set[str]] = {}
-            for a in node.args.args + node.args.kwonlyargs:
-                init_env[a.arg] = {"U"}
-            _check_block(node.body, init_env, findings)
-    if not findings:
+    analyzer = _FlowAnalyzer()
+    try:
+        analyzer.check_block(tree.body, {})
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                init_env = {a.arg: {"U"} for a in node.args.args + node.args.kwonlyargs}
+                analyzer.check_block(node.body, init_env)
+    except _BudgetExceeded:
+        analyzer._emit("REVIEW", "WORK_BUDGET_EXCEEDED", 0, complete=False)
+
+    if not analyzer.findings:
         return [CleanroomDecision("PASS", "PUBLIC_VALUE", complete=True)]
-    return findings
+    return sorted(analyzer.findings.values(), key=lambda d: (d.line, d.outcome, d.reason))
