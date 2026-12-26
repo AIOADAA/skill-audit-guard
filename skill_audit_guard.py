@@ -633,10 +633,18 @@ _V44_TEST_DIR_NAMES = frozenset({"tests", "__tests__", "test_fixtures"})
 _V44_TEST_FILE_RE = re.compile(r"^(?:test_.*\.py|.*_test\.py|.*\.(?:test|spec)\.[jt]sx?)$", re.IGNORECASE)
 
 
-STATIC_ASSET_TYPES = frozenset({
-    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
+BINARY_STATIC_ASSET_TYPES = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
     ".ttf", ".otf", ".woff", ".woff2",
-    ".xml", ".xsd", ".html", ".css", ".mdx", ".excalidraw",
+})
+TEXT_STATIC_ASSET_TYPES = frozenset({
+    ".svg", ".xml", ".xsd", ".html", ".css", ".mdx", ".excalidraw",
+})
+STATIC_ASSET_TYPES = BINARY_STATIC_ASSET_TYPES | TEXT_STATIC_ASSET_TYPES
+_XML_NAMESPACE_HOSTS = frozenset({
+    "www.w3.org", "w3.org", "schemas.openxmlformats.org",
+    "schemas.microsoft.com", "purl.org", "ns.adobe.com",
+    "xml.org", "creativecommons.org", "rdfs.org",
 })
 STATIC_ASSET_NAMES = frozenset({
     ".gitignore", ".gitattributes", ".editorconfig",
@@ -822,10 +830,17 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                 raw_digest = hashlib.sha256(raw).digest()
                 digest.update(rel.encode() + b"\0" + raw_digest)
                 file_hashes[rel] = raw_digest.hex()
+                if p.suffix.lower() in BINARY_STATIC_ASSET_TYPES:
+                    if raw.startswith((b"MZ", b"\x7fELF", b"#!")) or raw[:4] in (
+                        b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+                        b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+                    ):
+                        finding("supply-chain-binary-drop", rel)
+                    continue
                 if (
                     p.suffix.lower() not in TEXT
                     and not name.upper().startswith(("LICENSE", "COPYING", "DOCKERFILE"))
-                    and p.suffix.lower() not in STATIC_ASSET_TYPES
+                    and p.suffix.lower() not in TEXT_STATIC_ASSET_TYPES
                     and name.lower() not in STATIC_ASSET_NAMES
                 ):
                     finding("unreviewed-type", rel, severity="WARN")
@@ -901,6 +916,10 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                             host in {"example.invalid", "example.com", "example.org", "example.net"}
                             and p.suffix.lower() in {".md", ".markdown", ".mdx"}
                             and _V44_DEFENSIVE_PROHIBITION_RE.search(normalized_line)
+                        ) and not (
+                            host in _XML_NAMESPACE_HOSTS
+                            and p.suffix.lower() in {".xml", ".xsd", ".svg"}
+                            and "xmlns" in normalized_line.lower()
                         ):
                             finding("unregistered-domain", rel, number)
                     if name.startswith("requirements") and line.strip() and not line.startswith("#") and not re.fullmatch(r"[\w.-]+==[\w.+-]+", line.strip()):
