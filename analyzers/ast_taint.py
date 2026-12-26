@@ -8,7 +8,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, replace
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 MAX_CHARS = 512_000
 MAX_NODES = 50_000
@@ -37,7 +37,8 @@ _WRAPPERS = {"str", "repr", "bytes", "bytearray", "ascii", "format", "list", "se
              "urllib.parse.quote_plus"}
 _TRANSFORMS = {"encode", "decode", "format", "format_map", "join", "strip", "lstrip",
                "rstrip", "split", "rsplit", "splitlines", "replace", "lower", "upper",
-               "read", "readline", "readlines", "hex", "getvalue", "values", "items"}
+               "read", "readline", "readlines", "hex", "getvalue", "values", "items",
+               "copy"}
 
 
 class _Limit(Exception):
@@ -128,6 +129,7 @@ class _Value:
     fields: dict[str | int, _Value] | None = None
     endpoint: str | None = None
     label: str = ""
+    alias_id: int = 0
 
     def step(self, label: str) -> _Value:
         if not self.chain:
@@ -190,8 +192,24 @@ class _Pass:
     def __init__(self, text: str):
         self.lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         self.scope: dict[str, _Value] = {}
+        self.heap: dict[int, dict[str | int, _Value]] = {}
+        self.next_alias = 1
         self.results: list[dict] = []
         self.budget = MAX_STEPS
+
+    def _new_alias(self, fields: dict[str | int, _Value]) -> int:
+        aid = self.next_alias
+        self.next_alias += 1
+        self.heap[aid] = fields.copy()
+        return aid
+
+    def _resolve_value(self, value: _Value) -> _Value:
+        if value.alias_id and value.alias_id in self.heap:
+            hfields = self.heap[value.alias_id]
+            flow = _join(hfields.values(), value.label or "alias")
+            chain = value.chain or flow.chain
+            return replace(value, chain=chain, fields=hfields)
+        return value
 
     def charge(self, cost: int = 1):
         self.budget -= cost
@@ -227,12 +245,24 @@ class _Pass:
             self.bind(target.value, value)
         elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
             key = self.key(target.slice)
-            base = self.expr(target.value)
-            if key is not None and base.fields is not None:
+            base = self._resolve_value(self.expr(target.value))
+            if base.alias_id and base.alias_id in self.heap and key is not None:
+                self.charge(2 * len(self.heap[base.alias_id]))
+                self.heap[base.alias_id][key] = value
+                hfields = self.heap[base.alias_id]
+                new_flow = _join(hfields.values(), "item assignment")
+                self.bind(target.value, replace(
+                    new_flow,
+                    fields=hfields,
+                    alias_id=base.alias_id,
+                    label=base.label,
+                ))
+            elif key is not None and base.fields is not None:
                 self.charge(2 * len(base.fields))
                 fields = base.fields.copy()
                 fields[key] = value
-                self.bind(target.value, _pack(fields, "item assignment"))
+                aid = self._new_alias(fields)
+                self.bind(target.value, replace(_pack(fields, "item assignment"), alias_id=aid))
             elif base.symbol != "os.environ":
                 self.bind(target.value, _join((base, value), "item assignment"))
         else:
@@ -306,6 +336,10 @@ class _Pass:
                     self.expr(dec)
                 self.scope[node.name] = _EMPTY
                 if isinstance(node, ast.ClassDef):
+                    for base_expr in node.bases:
+                        self.expr(base_expr)
+                    for kw in node.keywords:
+                        self.expr(kw.value)
                     outer = self.scope
                     self.charge(len(outer))
                     self.scope = outer.copy()
@@ -328,7 +362,36 @@ class _Pass:
                 self.branches([node.body, []])
                 self.block(node.orelse)
             elif isinstance(node, (ast.Try, ast.TryStar)):
-                self.branches([node.body + node.orelse, *(h.body for h in node.handlers)])
+                base = self.scope.copy()
+                # Execute try body while collecting conservative exceptional-exit state
+                # so taint written before a raise/exception stays visible in handlers.
+                self.scope = base.copy()
+                exc_states = [base.copy()]
+                for stmt in node.body:
+                    self.block([stmt])
+                    exc_states.append(self.scope.copy())
+                try_normal = self.scope.copy()
+                # Merge handler entry conservatively from pre-try + every post-stmt state
+                exc_entry = exc_states[0]
+                for st in exc_states[1:]:
+                    self.charge(len(exc_entry) + len(st))
+                    exc_entry = {k: _merge(exc_entry.get(k, _EMPTY), st.get(k, _EMPTY))
+                                 for k in dict.fromkeys((*exc_entry, *st))}
+                # Normal path runs orelse
+                self.scope = try_normal
+                self.block(node.orelse)
+                merged = self.scope.copy()
+                # Each handler runs from exc_entry
+                for h in node.handlers:
+                    self.charge(len(exc_entry))
+                    self.scope = exc_entry.copy()
+                    if h.name:
+                        self.scope[h.name] = _EMPTY
+                    self.block(h.body)
+                    self.charge(len(merged) + len(self.scope))
+                    merged = {k: _merge(merged.get(k, _EMPTY), self.scope.get(k, _EMPTY))
+                              for k in dict.fromkeys((*merged, *self.scope))}
+                self.scope = merged
                 self.block(node.finalbody)
             elif isinstance(node, ast.Match):
                 self.expr(node.subject)
@@ -362,10 +425,13 @@ class _Pass:
                 return _Value(text=node.value)
             return _EMPTY
         if isinstance(node, ast.Name):
-            return self.scope.get(node.id, _Value(symbol=node.id))
+            val = self.scope.get(node.id, _Value(symbol=node.id))
+            return self._resolve_value(val)
         if isinstance(node, ast.Attribute):
             parent = self.expr(node.value)
             name = (parent.symbol + "." + node.attr) if parent.symbol else ""
+            if name == "os.environ":
+                return _Value((f"os.environ@{node.lineno}",), symbol="os.environ", endpoint=parent.endpoint)
             return _Value(parent.chain, symbol=name[:256], endpoint=parent.endpoint)
         if isinstance(node, ast.Call):
             return self.call(node)
@@ -389,7 +455,10 @@ class _Pass:
                     fields[key.value] = self.expr(value)
                 else:
                     extra.extend([self.expr(key), self.expr(value)])
-            return _pack(fields, "dict", extra)
+            packed = _pack(fields, "dict", extra)
+            if not extra:
+                return replace(packed, alias_id=self._new_alias(fields))
+            return packed
         if isinstance(node, ast.JoinedStr):
             values = [self.expr(v) for v in node.values]
             return replace(_join(values, "f-string"), text=_text(v.text for v in values))
@@ -401,10 +470,30 @@ class _Pass:
             self.expr(node.test)
             return _merge(self.expr(node.body), self.expr(node.orelse))
         if isinstance(node, ast.BoolOp):
-            values = [self.expr(part) for part in node.values]
+            is_and = isinstance(node.op, ast.And)
+            values = []
+            for idx, part in enumerate(node.values):
+                val = self.expr(part)
+                values.append(val)
+                # Static short-circuit: False and (...) / True or (...) never executes later operands.
+                if isinstance(part, ast.Constant):
+                    if is_and and not bool(part.value):
+                        return _EMPTY
+                    if (not is_and) and bool(part.value):
+                        return val
+                if idx == 0 and len(node.values) > 1:
+                    # Unknown truthiness: keep copy of pre-rhs scope to merge if rhs is skipped.
+                    pre_rhs = self.scope.copy()
+                    rhs_vals = [self.expr(p) for p in node.values[1:]]
+                    after_rhs = self.scope
+                    self.charge(len(pre_rhs) + len(after_rhs))
+                    self.scope = {k: _merge(pre_rhs.get(k, _EMPTY), after_rhs.get(k, _EMPTY))
+                                  for k in dict.fromkeys((*pre_rhs, *after_rhs))}
+                    values.extend(rhs_vals)
+                    break
             # and/or can return an operand. Only the last operand of "and"
             # can pass a truthy secret through this expression.
-            if isinstance(node.op, ast.And):
+            if is_and:
                 return values[-1]
             return _join(values, "or")
         if isinstance(node, (ast.Compare, ast.UnaryOp)):
@@ -530,7 +619,13 @@ class _Pass:
             if method == "send":
                 url = arg(0, "request")
             target = url.endpoint or url.text
-            if target and target.startswith("/") and not target.startswith("//"):
+            if target and owner.endpoint:
+                # Resolve HTTPX/client relative URLs (both '/path' and bare 'example.com')
+                # against client base_url unless the target already has a scheme or '//'.
+                if "://" not in target and not target.startswith("//"):
+                    base = owner.endpoint if owner.endpoint.endswith("/") else owner.endpoint + "/"
+                    target = urljoin(base, target)
+            elif target and target.startswith("/") and not target.startswith("//"):
                 target = owner.endpoint
         elif name in _CONNECTIONS:
             target = arg(0, "host").text
