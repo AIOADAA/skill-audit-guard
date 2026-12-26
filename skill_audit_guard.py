@@ -307,9 +307,17 @@ def snapshot_bundle_hashes(root):
     """Collect deterministic per-file SHA-256 hashes for anti-rug-pull pinning."""
     root = Path(root)
     info = root.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+        raise ValueError("link")
     single = stat.S_ISREG(info.st_mode)
+    if not (stat.S_ISDIR(info.st_mode) or single):
+        raise ValueError("root")
     base = root.parent if single else root
-    walk = [(base, [], [root.name])] if single else os.walk(root)
+
+    def _walk_err(exc):
+        raise exc
+
+    walk = [(base, [], [root.name])] if single else os.walk(root, onerror=_walk_err)
     hashes = {}
     bundle_digest = hashlib.sha256()
     count = total = 0
@@ -323,9 +331,7 @@ def snapshot_bundle_hashes(root):
                 raise ValueError("bundle limit")
             st = p.lstat()
             if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 1024:
-                if name in dirs:
-                    dirs.remove(name)
-                continue
+                raise ValueError(f"link: {rel}")
             if name in dirs:
                 continue
             total += st.st_size
@@ -652,10 +658,25 @@ def _is_placeholder_secret(line: str) -> bool:
     return True
 
 
-def _is_defensive_markdown_prose(rule: str, line: str, is_markdown: bool) -> bool:
+_V44_CLAUSE_SPLIT_RE = re.compile(r"[.!?;](?:\s+|$)")
+
+
+def _is_defensive_markdown_prose(rule: str, line: str, is_markdown: bool, *, pattern: str | None = None) -> bool:
     if not is_markdown:
         return False
-    if rule in {"remote-shell", "recursive-delete"} and _V44_DEFENSIVE_PROHIBITION_RE.search(line):
+    if rule in {"remote-shell", "recursive-delete"}:
+        if pattern is None:
+            return False
+        matches = list(re.finditer(pattern, line, re.IGNORECASE))
+        if not matches:
+            return False
+        # Require every match to be governed by a prohibition in the same sentence clause BEFORE the match.
+        clause_starts = [0] + [m.end() for m in _V44_CLAUSE_SPLIT_RE.finditer(line)]
+        for match in matches:
+            c_start = max(s for s in clause_starts if s <= match.start())
+            prefix = line[c_start : match.start()]
+            if not _V44_DEFENSIVE_PROHIBITION_RE.search(prefix):
+                return False
         return True
     if rule == "agent-tool-loop-dos" and _V46_DEFENSIVE_LOOP_MISTAKE_RE.search(line) and not _V46_IMPERATIVE_LOOP_RE.search(line):
         return True
@@ -781,7 +802,7 @@ def audit_files(root, domains, mode, baseline, fingerprints, *, selected=None, p
                                 continue
                             if rule == "hardcoded-secret" and _is_placeholder_secret(normalized_line):
                                 continue
-                            if _is_defensive_markdown_prose(rule, normalized_line, p.suffix.lower() in {".md", ".markdown", ".mdx"}):
+                            if _is_defensive_markdown_prose(rule, normalized_line, p.suffix.lower() in {".md", ".markdown", ".mdx"}, pattern=pattern):
                                 continue
                             finding(rule, rel, number)
                             if rule in PROMPT:
@@ -1663,11 +1684,11 @@ def fix_plan_report(result):
         return "\n".join(lines)
 
     for idx, act in enumerate(plan["actions"], 1):
-        locs = ", ".join(f"`{loc}`" for loc in act["locations"])
-        lines.append(f"## {idx}. [{act['priority']} · {act['severity']}] `{act['rule']}`")
-        lines.append(f"- **Standard:** {act['standard']} · **Domain:** `{act['capability_domain']}`")
+        locs = ", ".join(markdown_cell(loc) for loc in act["locations"])
+        lines.append(f"## {idx}. [{markdown_cell(act['priority'])} · {markdown_cell(act['severity'])}] {markdown_cell(act['rule'])}")
+        lines.append(f"- **Standard:** {markdown_cell(act['standard'])} · **Domain:** {markdown_cell(act['capability_domain'])}")
         lines.append(f"- **Locations:** {locs}")
-        lines.append(f"- **Action:** {act['guidance']}")
+        lines.append(f"- **Action:** {markdown_cell(act['guidance'])}")
         if act["rule"] == "unregistered-domain":
             lines.append("- **Tip:** If the endpoint is an intentional documentation or loopback URL, explicitly allowlist its exact host via `--allow-domain <host>`.")
         elif act["rule"] == "license-review":
@@ -1774,52 +1795,89 @@ STARTER_CUSTOM_RULES = {
 
 
 def write_starter_rules(dest_path):
-    """Write a starter custom policy ruleset JSON file for --rules."""
+    """Write a starter custom policy ruleset JSON file for --rules without overwriting or following links."""
     path = Path(dest_path)
-    path.write_text(json.dumps(STARTER_CUSTOM_RULES, indent=2) + "\n", encoding="utf-8")
+    if path.is_symlink():
+        raise ValueError("refusing to write starter rules to a symlink")
+    payload = json.dumps(STARTER_CUSTOM_RULES, indent=2) + "\n"
+    with path.open("x", encoding="utf-8") as fh:
+        fh.write(payload)
     return path
 
 
-def discover_mcp_configs(root=None):
-    """Locate standard AI client MCP config files offline (read-only, skips symlinks)."""
+def _has_symlink_ancestor(path, base):
+    """Return True if any path component strictly between base and path (inclusive of path) is a symlink/reparse point."""
+    try:
+        rel = path.relative_to(base)
+    except ValueError:
+        return True
+    cur = base
+    for part in rel.parts:
+        cur = cur / part
+        st = cur.lstat()
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 1024:
+            return True
+    return False
+
+
+def discover_mcp_configs(root=None, *, _errors=None):
+    """Locate standard AI client MCP config files offline (read-only, skips symlinks and escapes)."""
     candidates = []
+    errors = [] if _errors is None else _errors
     if root is not None:
         base = Path(root)
+        st_base = base.lstat()
+        if stat.S_ISLNK(st_base.st_mode) or getattr(st_base, "st_file_attributes", 0) & 1024 or not stat.S_ISDIR(st_base.st_mode):
+            raise ValueError("discover-root must be an accessible non-symlink directory")
+        base_resolved = base.resolve()
         candidates = [
-            base / ".mcp.json",
-            base / "mcp.json",
-            base / ".vscode" / "mcp.json",
-            base / ".cursor" / "mcp.json",
-            base / "claude_desktop_config.json",
-            base / ".claude.json",
-            base / "Claude" / "claude_desktop_config.json",
+            (base, base / ".mcp.json"),
+            (base, base / "mcp.json"),
+            (base, base / ".vscode" / "mcp.json"),
+            (base, base / ".cursor" / "mcp.json"),
+            (base, base / "claude_desktop_config.json"),
+            (base, base / ".claude.json"),
+            (base, base / "Claude" / "claude_desktop_config.json"),
         ]
     else:
         home = Path.home()
         cwd = Path.cwd()
+        base_resolved = None
         appdata = Path(os.environ["APPDATA"]) if os.environ.get("APPDATA") else None
         candidates = [
-            cwd / ".mcp.json",
-            cwd / "mcp.json",
-            cwd / ".vscode" / "mcp.json",
-            cwd / ".cursor" / "mcp.json",
-            home / ".cursor" / "mcp.json",
-            home / ".claude.json",
-            home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
-            home / ".config" / "Claude" / "claude_desktop_config.json",
+            (cwd, cwd / ".mcp.json"),
+            (cwd, cwd / "mcp.json"),
+            (cwd, cwd / ".vscode" / "mcp.json"),
+            (cwd, cwd / ".cursor" / "mcp.json"),
+            (home, home / ".cursor" / "mcp.json"),
+            (home, home / ".claude.json"),
+            (home, home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"),
+            (home, home / ".config" / "Claude" / "claude_desktop_config.json"),
         ]
         if appdata is not None:
-            candidates.append(appdata / "Claude" / "claude_desktop_config.json")
+            candidates.append((appdata, appdata / "Claude" / "claude_desktop_config.json"))
     found = []
     seen = set()
-    for p in candidates:
+    for base_dir, p in candidates:
         try:
+            if _has_symlink_ancestor(p, base_dir):
+                continue
             st = p.lstat()
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            errors.append(f"{p.name}: {type(exc).__name__}")
             continue
         if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 1024 or not stat.S_ISREG(st.st_mode):
             continue
-        resolved = str(p.resolve())
+        try:
+            resolved_path = p.resolve()
+        except OSError as exc:
+            errors.append(f"{p.name}: {type(exc).__name__}")
+            continue
+        if base_resolved is not None and not resolved_path.is_relative_to(base_resolved):
+            continue
+        resolved = str(resolved_path)
         if resolved not in seen:
             seen.add(resolved)
             found.append(p)
@@ -1828,17 +1886,19 @@ def discover_mcp_configs(root=None):
 
 def audit_discovered_mcp(root=None, domains=(), *, baseline=None, fingerprints=False, custom_rules=()):
     """Discover and statically audit all installed AI client MCP configuration files offline."""
-    configs = discover_mcp_configs(root)
+    errors = []
+    configs = discover_mcp_configs(root, _errors=errors)
     if not configs:
-        return {
-            "verdict": "PASS",
-            "score": 0,
+        out = {
+            "verdict": "WARN" if errors else "PASS",
+            "score": 20 * len(errors) if errors else 0,
             "findings": [],
             "sha256": hashlib.sha256(b"empty-mcp-discovery").hexdigest(),
-            "smoke_passed": True,
-            "candidate": True,
-            "mcp_discovery": {"configs_found": 0, "configs": []},
+            "smoke_passed": not errors,
+            "candidate": not errors,
+            "mcp_discovery": {"configs_found": 0, "configs": [], **({"errors": errors} if errors else {})},
         }
+        return out
     findings, suppressions, summary = [], [], []
     verdicts = []
     digest = hashlib.sha256()
@@ -1855,15 +1915,15 @@ def audit_discovered_mcp(root=None, domains=(), *, baseline=None, fingerprints=F
                 copy = dict(item)
                 copy["path"] = label
                 bucket.append(copy)
-    verdict = "BLOCK" if "BLOCK" in verdicts else "WARN" if "WARN" in verdicts else "PASS"
+    verdict = "BLOCK" if "BLOCK" in verdicts else "WARN" if ("WARN" in verdicts or errors) else "PASS"
     out = {
         "verdict": verdict,
-        "score": min(100, score),
+        "score": min(100, score + (20 * len(errors) if errors else 0)),
         "findings": findings,
         "sha256": digest.hexdigest(),
-        "smoke_passed": verdict == "PASS",
-        "candidate": verdict == "PASS",
-        "mcp_discovery": {"configs_found": len(summary), "configs": summary},
+        "smoke_passed": verdict == "PASS" and not errors,
+        "candidate": verdict == "PASS" and not errors,
+        "mcp_discovery": {"configs_found": len(configs), "configs": summary, **({"errors": errors} if errors else {})},
     }
     if suppressions:
         out["suppressions"] = suppressions
@@ -1958,7 +2018,10 @@ def main():
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 0
     if args.init_rules is not None:
-        write_starter_rules(args.init_rules)
+        try:
+            write_starter_rules(args.init_rules)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
         print(f"Wrote starter custom ruleset to {args.init_rules}")
         return 0
     if args.github is None and args.directory is None and not args.discover_mcp:
