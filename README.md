@@ -1,4 +1,4 @@
-# Skill Audit Guard (`v4.4.0`)
+# Skill Audit Guard (`v4.8.0`)
 
 [한국어](README.ko.md) · [Live Browser Scanner](https://aioadaa.github.io/scanner/) · [MCP Visual Inspector](https://aioadaa.github.io/mcp-inspector/) · [MCP Runtime Guard Simulator](https://aioadaa.github.io/mcp-runtime/) · [Interactive Research Lab](https://aioadaa.github.io/research/empirical-study-2027/) · [Technical Report (2026)](docs/TECHNICAL_REPORT_2026.md) · [Rule Catalog (OWASP/CWE)](docs/RULES.md)
 
@@ -8,7 +8,7 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 
 ---
 
-## Key Capabilities (`v4.4.0` · 70 Built-in Rules · 11 Output Formats · Deterministic Auto-Fix · 6-Tool MCP Server)
+## Key Capabilities (`v4.8.0` · 74 Built-in Rules · 11 Output Formats · Deterministic Auto-Fix · 6-Tool MCP Server)
 
 | Defense Layer | What It Detects / Provides |
 |---|---|
@@ -17,8 +17,8 @@ Built with Python 3.11+ standard library only (`0` third-party runtime dependenc
 | **Python AST & MCP Security** | Intra-procedural Python AST dynamic-call & secret-egress taint tracing · MCP tool poisoning, cross-server tool shadowing & nested `inputSchema`/`parameters` smuggling (`mcp-schema-smuggling`) · Unpinned `npx -y`, root filesystem mounts (`/`), inline credentials, unencrypted remote `http://`/`ws://` & `0.0.0.0` binds (`mcp-remote-transport`), interpolated `execSync` / `new Function` |
 | **Supply-Chain, Runtime & Policy Governance** | PyPI/npm 1-edit typosquatting & remote `git+`/tarball detection (`dependency-typosquat`) · Container escape (`container-escape`: `--pid=host`, `SYS_ADMIN`, `nsenter`) · Sleeper AI config tampering (`ai-config-tampering`: writes to `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `claude_desktop_config.json`) · Cloud IMDS & OS keychain theft (`imds-or-keychain-theft`: `169.254.169.254`, `security find-generic-password`, `pbpaste`) · Git hook / shell profile persistence (`git-hook-persistence`) & Zip-Slip `.extractall()` (`archive-path-traversal`) · Local MCP auto-discovery (`--discover-mcp`) · Starter policy generator (`--init-rules`) · SHA-256 lockfiles (`--write-lock` / `--verify-lock`) · Regression diffing (`--compare prev.json`) · Custom `--rules` · 8-way parallel `--github --recursive-skills` |
 | **11 Zero-Leak Output Formats** | `json` · `sarif` (2.1.0, GitHub Code Scanning) · `cyclonedx` (CycloneDX 1.5 enterprise SBOM) · `sbom` (`skill-audit-sbom/v1`) · `fix-plan` (prioritized P0/P1 remediation checklist) · `diff` (secret-redacted `--autofix` unified diff) · `badge-svg` (`A+`–`F`) · `github-comment` (sticky PR comment) · `markdown` · `html` · `text` |
-| **Deep Analyzers & Threat Graph (`v4.4.0`)** | 5 hardened stdlib modules (`184 PASS + 15 subtests`, including 20 boundary-contract tests + 4 empirical FP-calibration guards): `python_ast.py` (variable binding & constant tracking), `mcp_scanner.py` (config/schema/missing & duplicate fields), `supply_chain.py` (typosquat), `shell_and_js.py` (`$IFS`/hex/piped-sh obfuscation, cron/systemd/miner persistence, JS/Shell file recognition, RegExp `.exec()` disambiguation), and `bundle_graph.py` (`SKILL.md` → script reference graph with Korean & nested path resolution) |
-| **Native Zero-Dep MCP Server & Auto-Fix (`v4.4.0`)** | Run `skill-audit-guard --mcp-server` (or auto-register via `--install-mcp cursor\|claude-desktop\|vscode --dry-run`) to expose **6 tools** (`audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, `discover_local_mcp`, `generate_fix_plan`, **`autofix_skill_text`**) over JSON-RPC 2.0 stdio with `0` external deps · Pair with companion Layer-2 **`mcp-runtime-guard`** ([Live Simulator](https://aioadaa.github.io/mcp-runtime/)) for runtime stdio rug-pull & secret protection |
+| **Deep Analyzers & Threat Graph (`v4.8.0`)** | 7 hardened stdlib modules (`405 passed, 3 skipped, 15 subtests · Ruff 0`): `cleanroom_v480.py` (clean-room finite-set `{C,S,U}` local AST taint, executable-identifier spoof defense, trusted-region directive checks — Wave 6 hardened), `ast_taint.py`, `sr09_comment_guard.py`, `python_ast.py`, `mcp_scanner.py`, `supply_chain.py`, `shell_and_js.py`, and `bundle_graph.py`; closed-loop `v4.7.0` empirical FP calibration (`-36.5%` security findings, `-23.6%` BLOCK vs `v4.3` across `1,340` real units) |
+| **Native Zero-Dep MCP Server & Auto-Fix (`v4.8.0`)** | Run `skill-audit-guard --mcp-server` (or auto-register via `--install-mcp cursor\|claude-desktop\|vscode --dry-run`) to expose **6 tools** (`audit_skill_text`, `audit_local_bundle`, `audit_github_repo`, `discover_local_mcp`, `generate_fix_plan`, **`autofix_skill_text`**) over JSON-RPC 2.0 stdio with `0` external deps · Pair with companion Layer-2 **`mcp-runtime-guard v0.6.0`** ([Live Simulator](https://aioadaa.github.io/mcp-runtime/)) for runtime stdio & HTTP/SSE protection |
 
 ---
 
@@ -182,7 +182,7 @@ Also exposes `steps.audit.outputs.pr-comment-file` (sticky PR comment Markdown) 
 - [docs/INTHEWILD_PUBLIC_AUDIT_2026.md](docs/INTHEWILD_PUBLIC_AUDIT_2026.md) — Initial 8-repo in-the-wild public audit
 - [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 
-CI verifies Python 3.11–3.13 with `ruff check`, `pytest` (**130 PASS + 15 subtests**), official OASIS SARIF 2.1.0 schema validation, all labeled benchmarks (**300/300**), hybrid triage check, pre-commit manifest validation, and live GitHub Action smoke runs.
+CI verifies Python 3.11–3.13 with `ruff check` (`0` errors), `pytest` (**405 passed, 3 skipped, 15 subtests**), official OASIS SARIF 2.1.0 schema validation, labeled suites (`580/580` baseline + `v4.3–v4.8` regressions), hybrid triage check, pre-commit manifest validation, and live GitHub Action smoke runs.
 
 ## License
 

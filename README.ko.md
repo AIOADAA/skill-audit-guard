@@ -1,6 +1,6 @@
-# Skill Audit Guard (`v4.3.0`)
+# Skill Audit Guard (`v4.8.0`)
 
-[English](README.md) · [브라우저 라이브 스캐너](https://aioadaa.github.io/doflow-portfolio/scanner/) · [MCP 비주얼 인스펙터](https://aioadaa.github.io/doflow-portfolio/mcp-inspector/) · [MCP 런타임 가드 시뮬레이터](https://aioadaa.github.io/doflow-portfolio/mcp-runtime/) · [인터랙티브 연구 랩](https://aioadaa.github.io/doflow-portfolio/research/) · [2026 기술 보고서 (영문)](docs/TECHNICAL_REPORT_2026.md) · [규칙 및 OWASP·CWE 매핑](docs/RULES.md)
+[English](README.md) · [브라우저 라이브 스캐너](https://aioadaa.github.io/scanner/) · [MCP 비주얼 인스펙터](https://aioadaa.github.io/mcp-inspector/) · [MCP 런타임 가드 시뮬레이터](https://aioadaa.github.io/mcp-runtime/) · [인터랙티브 연구 랩](https://aioadaa.github.io/research/empirical-study-2027/) · [2026 기술 보고서 (영문)](docs/TECHNICAL_REPORT_2026.md) · [규칙 및 OWASP·CWE 매핑](docs/RULES.md)
 
 **AI 에이전트 스킬 번들(`SKILL.md`)과 MCP(Model Context Protocol) 설정을 오프라인에서 정적으로 감사하는 제로-의존성 보안 스캐너입니다.**
 
@@ -8,14 +8,14 @@ Python 3.11+ 표준 라이브러리만 사용하며(외부 패키지 의존성 `
 
 ---
 
-## 핵심 기능 (`v4.3.0` · 내장 규칙 70종 · 리포터 11종 · 자동 정화 `--autofix` · 6도구 네이티브 MCP 서버)
+## 핵심 기능 (`v4.8.0` · 내장 규칙 74종 · 리포터 11종 · 자동 정화 `--autofix` · 6도구 네이티브 MCP 서버)
 
 - **다국어·스텔스 프롬프트 방어:** 한/영/일/중/스페인어 지시 우회·키 유출·무단 전송 탐지, 2줄 분할(Split-Line) 우회 창(마크다운 불릿 경계 오탐 방지), 비가시 유니코드 태그 블록(`U+E0000–U+E007F`)·BiDi 트로이 목마(`unicode-stealth`), 혼합 스크립트 키릴/그리스 유사문자 및 전각 라틴 우회(`homoglyph-spoofing`), 다중 줄 HTML 주석 인젝션(`hidden-comment-injection`).
 - **인코딩 밀반입·비콘 유출·YAML 프론트매터:** 코드 실행 없이 Base64를 오프라인 디코딩해 숨겨진 지시·명령을 잡는 `encoded-payload-smuggling`, 마크다운 이미지 제로클릭 유출 비콘 `markdown-link-exfil`, YAML 상단 `allowed-tools: Bash(*)` 와일드카드 권한 및 셸 메타문자 주입 `frontmatter-injection`.
 - **Python AST & MCP 공급망 보안:** Python AST 동적 실행 및 시크릿 외부 유출 오염 추적, MCP 도구 오염·크로스-서버 가로채기·중첩 `inputSchema` 스키마 밀반입(`mcp-schema-smuggling`), 버전 미고정 `npx -y`, 루트 마운트(`/`), 인라인 키, 비암호화 원격 `http://`/`ws://` 및 `0.0.0.0` 바인딩(`mcp-remote-transport`), JS/TS `execSync` 보간 및 `new Function` 차단.
 - **거버넌스 · 런타임 · 운영 기능:** PyPI/npm 1-edit 타이포스쿼팅·원격 `git+`/타르볼 차단(`dependency-typosquat`), 컨테이너 탈출(`container-escape`), 슬리퍼 AI 설정 변조(`ai-config-tampering`: `CLAUDE.md`/`AGENTS.md`/`.cursorrules`/`claude_desktop_config.json` 쓰기 차단), 클라우드 IMDS(`169.254.169.254`)·OS 키체인·클립보드 탈취 차단(`imds-or-keychain-theft`), `.git/hooks`·셸 프로필 영속화(`git-hook-persistence`) 및 Zip-Slip `.extractall()` 차단(`archive-path-traversal`), 로컬 MCP 자동 탐색(`--discover-mcp`), SHA-256 안티-러그풀 락파일(`--write-lock`/`--verify-lock`), 회귀 비교(`--compare prev.json`), 조직 커스텀 정책(`--rules`), 8병렬 공개 GitHub 모노레포 감사.
 - **11종 출력 형식:** `json` · `sarif` (2.1.0) · `cyclonedx` (CycloneDX 1.5 엔터프라이즈 SBOM) · `sbom` · `fix-plan` (P0/P1 우선순위 시크릿 비노출 수정 체크리스트) · `diff` (`--autofix` 시크릿 마스킹 통합 diff) · `badge-svg` · `github-comment` · `markdown` · `html` · `text`.
-- **v4.3.0 70규칙 · 자동 정화(`--autofix`) · 경계 계약 하드닝:** 결정적 자동 수정 엔진 `autofix.py`와 6번째 MCP 도구 `autofix_skill_text`, 그리고 5대 분석기 경계 계약 테스트 20종(유니코드 정규화·Python AST 변수/상수 추적·MCP 누락/중복 필드·Shell/JS 파일 인식·한글/중첩 번들 그래프)을 추가 → 총 **70종 내장 규칙 · 640/640 라벨 스위트 · `180 PASS + 15 subtests` · 11개 공개 벤더 모노레포(244개 실전 번들) 야생 실증**. 실행 중 MCP `stdio` 프록시 방어는 동반 프로젝트 **`mcp-runtime-guard`**([라이브 시뮬레이터](https://aioadaa.github.io/doflow-portfolio/mcp-runtime/))와 이중 계층으로 결합합니다.
+- **v4.8.0 74규칙 · 클린룸 `{C,S,U}` AST taint · 자동 정화(`--autofix`) · 오탐 보정:** `analyzers/cleanroom_v480.py`(유한 집합 `{C,S,U}` 로컬 AST taint, 실행 식별자 스푸핑 방어, 신뢰 영역 지시문 검사 — Wave 6 하드닝), `analyzers/sr09_comment_guard.py`, `v4.7.0` 실증 오탐 보정(`1,340`유닛 기준 `v4.3` 대비 보안 탐지 **`-36.5%`**, `BLOCK` **`-23.6%`**), 결정적 자동 수정 엔진 `autofix.py` 및 6도구 네이티브 MCP 서버를 제공합니다 → 총 **74종 내장 규칙 · `405 passed, 3 skipped, 15 subtests` · `Ruff 0`**. 실행 중 MCP `stdio` 및 HTTP/SSE 프록시 방어는 동반 프로젝트 **`mcp-runtime-guard v0.6.0`**([라이브 시뮬레이터](https://aioadaa.github.io/mcp-runtime/))와 이중 계층으로 결합합니다.
 
 ---
 
